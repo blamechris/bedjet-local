@@ -61,18 +61,40 @@ Three documents are part of the deliverable, not commentary on it:
 3. ✅ **Stable local API**: `api/` plus HTTP+WS and MQTT adapters over the core library.
    Exposure decisions in [ADR-0004](docs/decisions/ADR-0004-exposing-the-device.md).
 4. **Jarvis integration** — scope and siting in
-   [ADR-0005](docs/decisions/ADR-0005-milestone-4-scope-and-siting.md). ← *we are here*
+   [ADR-0005](docs/decisions/ADR-0005-milestone-4-scope-and-siting.md). The in-repo part is
+   delivered; the rest waits on a caller outside this repository. ← *we are here*
 
 The gate on Milestone 4 — an attended run of the reconnection path Milestone 3 added, which
 could not be exercised without the device — was discharged by
 [#4](https://github.com/blamechris/bedjet-local/issues/4); the evidence is RL-024.
 
 Read ADR-0005 before starting work here. Milestone 4 delivers a **contract an agent can
-call**, not client code: no-it-all has no tool-calling yet, so the voice path is blocked in
-that repository, and an adapter written against it now would be written against nothing. What
-belongs to this repository is reachability (tailnet + token), unattended operation
-(`deploy/macos/`, and see RL-025 before assuming a daemon can simply be launched), and
-describing the contract for an agent rather than for a person reading a reference.
+call**, not client code. ADR-0005 assigned three things to this repository, and all three are
+done:
+
+- **Describing the contract for an agent** — `GET /api/v1/contract` (#24).
+- **Reachability** — loopback by default; a non-loopback bind is refused without a token, and
+  the tailnet recipe is in `deploy/macos/README.md` (ADR-0004, ADR-0005 decision 4).
+- **Unattended operation** — the `deploy/macos/` wrapper holds the Bluetooth grant (RL-029)
+  and launchd starts and stops it (RL-030..033). Separately, a Terminal-launched
+  `bedjet serve` held the link for 15 h 22 m and recovered an unprovoked drop in ~2 s with
+  nobody touching it (RL-036, RL-037). Starting at login stays opt-in and the LaunchAgent is
+  deliberately not installed (ADR-0005 decision 5). Read RL-025 and its correction (RL-028)
+  before assuming a daemon can simply be launched on macOS.
+
+What is left is not buildable here: ADR-0005 decision 2 forbids writing an adapter until a
+caller exists, and the caller ADR-0005 named (no-it-all tool-calling) does not. Choosing a
+different caller, or the contract's shape (ADR-0005 "Not decided here"), is an owner
+decision, tracked in [#38](https://github.com/blamechris/bedjet-local/issues/38).
+
+### When nothing unblocked is queued
+
+Since 2026-08-18 the repository has had no device-free work queued. Before inventing some,
+check the open issues: what is left is labelled `blocked: device` (needs the BedJet and a
+human present: #39, #40) or `blocked: owner` (needs the owner's decision: #38). Neither can
+be advanced by an unattended session, and an unattended session must not send a command to
+the device to try. If the tracker holds nothing else, report the repository as at rest and
+stop; do not re-derive this from the handoff history.
 
 ## Device facts to remember
 
@@ -81,8 +103,11 @@ describing the contract for an agent rather than for a person reading a referenc
 - **Silence is ambiguous** — the device barely notifies while off. `available` (link) and
   `power` (device state) are independent and must never be inferred from each other.
 - **The status packet is larger than a notification.** Expect partial-then-read.
-- **The physical remote always wins** and is not a BLE client — the owner is never locked out
-  of their own bed.
+- **There is no working physical remote on this unit.** The only control paths are our
+  software and the vendor app, and they are mutually exclusive, so the owner *can* be locked
+  out of their own bed by a daemon that holds the link. The lease's yield endpoint is the
+  software escape; unplugging at the wall is the primary one. See `docs/SAFETY.md`
+  ("Physical-safety escape hatches", corrected 2026-08-16).
 
 ## Commit format
 
