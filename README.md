@@ -5,9 +5,10 @@
 
 **Status: Milestone 4 — in-repo part delivered, waiting on a caller.** Five commands are ✅
 verified on our own hardware, and a daemon exposes them over HTTP+WebSocket and MQTT, with an
-agent-facing contract at `GET /api/v1/contract`. It runs unattended on macOS and has held the
-link for 15 hours (RL-036, RL-037). What remains of Milestone 4 needs a caller outside this
-repository — see [ADR-0005](docs/decisions/ADR-0005-milestone-4-scope-and-siting.md).
+agent-facing contract at `GET /api/v1/contract`. A macOS wrapper lets launchd run it with
+the Bluetooth grant (start-at-login is opt-in), and a `bedjet serve` run has held the link for
+15 hours and recovered a drop on its own (RL-036, RL-037). What remains of Milestone 4 needs a
+caller outside this repository — see [ADR-0005](docs/decisions/ADR-0005-milestone-4-scope-and-siting.md).
 
 | | | |
 |---|---|---|

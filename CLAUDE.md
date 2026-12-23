@@ -75,10 +75,12 @@ done:
 - **Describing the contract for an agent** — `GET /api/v1/contract` (#24).
 - **Reachability** — loopback by default; a non-loopback bind is refused without a token, and
   the tailnet recipe is in `deploy/macos/README.md` (ADR-0004, ADR-0005 decision 4).
-- **Unattended operation** — the `deploy/macos/` wrapper holds the Bluetooth grant (RL-029),
-  launchd starts and stops it (RL-030..033), and the daemon has held the link unattended for
-  15 h and recovered an unprovoked drop on its own (RL-036, RL-037). Read RL-025 before
-  assuming a daemon can simply be launched on macOS.
+- **Unattended operation** — the `deploy/macos/` wrapper holds the Bluetooth grant (RL-029)
+  and launchd starts and stops it (RL-030..033). Separately, a Terminal-launched
+  `bedjet serve` held the link for 15 h 22 m and recovered an unprovoked drop in ~2 s with
+  nobody touching it (RL-036, RL-037). Starting at login stays opt-in and the LaunchAgent is
+  deliberately not installed (ADR-0005 decision 5). Read RL-025 and its correction (RL-028)
+  before assuming a daemon can simply be launched on macOS.
 
 What is left is not buildable here: ADR-0005 decision 2 forbids writing an adapter until a
 caller exists, and the caller ADR-0005 named (no-it-all tool-calling) does not. Choosing a
