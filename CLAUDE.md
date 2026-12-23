@@ -41,6 +41,15 @@ make lint               # ruff + mypy --strict
 `make test` must pass on a machine that has never seen a BedJet. If a change breaks that, the
 change is wrong.
 
+**Dependencies are locked, and `uv.lock` is the hardware-verified set.** The BLE transport leans
+on `bleak`'s CoreBluetooth backend in ways CI cannot exercise: the notification discriminator
+(#6) and the adapter-power watcher, which reaches `CentralManagerDelegate` through `importlib`
+(#20), written against bleak 3.0.2 (RL-035). The lock pins the set the field runs
+(RL-034..RL-037) were made with: bleak 3.0.2, bleak-retry-connector 4.6.3. Upgrading `bleak`,
+`bleak-retry-connector` or `pyobjc-*` (`uv lock --upgrade-package …`) is therefore an attended
+change: green CI says nothing about it, and it lands with a RESEARCH-LOG entry from a run
+against the device.
+
 ## Documentation is load-bearing here
 
 Three documents are part of the deliverable, not commentary on it:
@@ -91,7 +100,7 @@ decision, tracked in [#38](https://github.com/blamechris/bedjet-local/issues/38)
 
 Since 2026-08-18 the repository has had no device-free work queued. Before inventing some,
 check the open issues: what is left is labelled `blocked: device` (needs the BedJet and a
-human present: #39, #40) or `blocked: owner` (needs the owner's decision: #38). Neither can
+human present: #39, #40, #42) or `blocked: owner` (needs the owner's decision: #38). Neither can
 be advanced by an unattended session, and an unattended session must not send a command to
 the device to try. If the tracker holds nothing else, report the repository as at rest and
 stop; do not re-derive this from the handoff history.
