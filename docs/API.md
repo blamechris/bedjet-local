@@ -145,6 +145,13 @@ means we wrote to a heater and cannot tell you what happened — the write may h
 effect with the confirmation lost, because this protocol has no acknowledgement (RL-018).
 Blind retry is reasonable for one and not the other.
 
+**401 is never a lockout.** A wrong token is refused every time, and a right one is accepted
+every time, however many wrong ones came first. A lockout would also refuse the phone's OFF.
+Behind `tailscale serve` every request comes from one peer, and the phone page keeps polling
+with an old token after the token changes. Instead, a peer refused 20 times within 60 s gets
+one warning a minute in the daemon log. The warning names the peer address and never what it
+sent (#54).
+
 ### The agent-facing contract
 
 `GET /api/v1/contract` serves this API described for an agent rather than for a person

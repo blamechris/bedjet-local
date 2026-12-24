@@ -33,6 +33,8 @@ import json
 import logging
 import re
 import secrets
+import time
+from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -83,6 +85,83 @@ FAILURE_MODE_STATUS: Mapping[str, int] = MappingProxyType(
 _API_KEY = web.AppKey[BedJetAPI]("bedjet_api")
 _CONFIG_KEY = web.AppKey["ServerConfig"]("bedjet_config")
 _SOCKETS_KEY = web.AppKey[set[web.WebSocketResponse]]("bedjet_sockets")
+_REFUSALS_KEY = web.AppKey["UnauthorizedWatch"]("bedjet_refusals")
+
+
+class UnauthorizedWatch:
+    """Notices repeated token refusals from one peer and says so in the log. Refuses nobody.
+
+    There is deliberately no lockout (#54). A lockout only slows guessing if it also refuses
+    the correct token while it is active, and that would lock the phone out of OFF: behind
+    ``tailscale serve`` every request arrives from one peer address, and the phone page keeps
+    polling with its old token after the token changes. The token is at least 16 characters,
+    so online guessing is not a practical attack. What is still worth having is knowing it is
+    happening, so this logs one warning per peer per window once that peer has been refused
+    ``threshold`` times within ``window_s`` seconds.
+
+    The warning names the peer address and the count, never anything the peer supplied. Behind
+    a local proxy the peer is the proxy (often 127.0.0.1); a forwarded-for header is not used,
+    because the peer sets it. Memory is bounded: at most ``threshold`` timestamps per peer and
+    at most ``max_peers`` peers, the quietest dropped first.
+    """
+
+    THRESHOLD = 20
+    WINDOW_S = 60.0
+    MAX_PEERS = 1024
+
+    def __init__(
+        self,
+        clock: Callable[[], float] = time.monotonic,
+        *,
+        threshold: int = THRESHOLD,
+        window_s: float = WINDOW_S,
+        max_peers: int = MAX_PEERS,
+    ) -> None:
+        self._clock = clock
+        self._threshold = threshold
+        self._window_s = window_s
+        self._max_peers = max_peers
+        # The most recent refusal times per peer, newest last; insertion order is recency.
+        self._refusals: dict[str, deque[float]] = {}
+        self._warned_at: dict[str, float] = {}
+
+    def refused(self, peer: str | None) -> bool:
+        """Record one refusal from ``peer``. True if this call logged the warning."""
+        now = self._clock()
+        key = peer or "an unknown peer"
+        times = self._refusals.pop(key, None)
+        if times is None:
+            self._make_room(now)
+            times = deque(maxlen=self._threshold)
+        times.append(now)
+        self._refusals[key] = times  # re-inserted, so the dict stays ordered by recency
+        # A full deque whose oldest entry is inside the window is `threshold` refusals in it.
+        if len(times) < self._threshold or now - times[0] > self._window_s:
+            return False
+        warned = self._warned_at.get(key)
+        if warned is not None and now - warned < self._window_s:
+            return False
+        self._warned_at[key] = now
+        log.warning(
+            "%d requests from %s were refused for a missing or wrong token within %d s. "
+            "Nobody is locked out. If this is not a client still using an old token, "
+            "someone may be guessing it.",
+            self._threshold,
+            key,
+            int(self._window_s),
+        )
+        return True
+
+    def _make_room(self, now: float) -> None:
+        if len(self._refusals) < self._max_peers:
+            return
+        for key in [k for k, t in self._refusals.items() if now - t[-1] > self._window_s]:
+            del self._refusals[key]
+            self._warned_at.pop(key, None)
+        while len(self._refusals) >= self._max_peers:
+            oldest = next(iter(self._refusals))
+            del self._refusals[oldest]
+            self._warned_at.pop(oldest, None)
 
 
 class ConfigurationRefused(Exception):
@@ -299,6 +378,8 @@ async def guard(
             if not secrets.compare_digest(
                 token.encode("utf-8", "surrogateescape"), config.token.encode()
             ):
+                # Logged (rate-limited), never throttled: see UnauthorizedWatch.
+                request.app[_REFUSALS_KEY].refused(request.remote)
                 return _error(
                     "unauthorized",
                     "supply the token as `Authorization: Bearer <token>`. It is not "
@@ -578,6 +659,7 @@ def build_app(api: BedJetAPI, config: ServerConfig | None = None) -> web.Applica
     app[_API_KEY] = api
     app[_CONFIG_KEY] = config or ServerConfig()
     app[_SOCKETS_KEY] = set()
+    app[_REFUSALS_KEY] = UnauthorizedWatch()
 
     app.add_routes([web.route(method, path, handler) for _, method, path, handler in ROUTES])
     # The phone page is not an API operation, so it is not in ROUTES or the contract.
