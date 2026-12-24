@@ -10,14 +10,26 @@ on:
   push:
     branches: [main]
 
+# Read the repository, nothing else. No job here writes to GitHub.
+permissions:
+  contents: read
+
+env:
+  # Every uv invocation, not only the sync, refuses to re-lock: CI tests exactly the
+  # committed uv.lock, which is the hardware-verified dependency set (see CLAUDE.md).
+  UV_LOCKED: "1"
+
 jobs:
   test:
     name: Tests (no hardware)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          version: "0.14.0"
           enable-cache: true
       - run: uv sync --locked --extra dev
       - name: Unit + integration tests
@@ -27,9 +39,12 @@ jobs:
     name: Lint & types
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          version: "0.14.0"
           enable-cache: true
       - run: uv sync --locked --extra dev
       - run: uv run ruff check src tests
