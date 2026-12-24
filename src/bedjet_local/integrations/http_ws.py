@@ -14,7 +14,8 @@ underneath were replaced.
 - **The token goes in a header, never a query string.** URLs end up in logs, proxies and
   browser history.
 - **Browser-shaped requests are rejected.** Any request carrying an ``Origin`` header
-  other than this server's own (ADR-0007) is turned away, and the ``Host`` must be one we recognise. Together those close DNS
+  other than this server's own (ADR-0007) is turned away, and the ``Host`` must be one we
+  recognise. Together those close DNS
   rebinding, where a page on some other tab resolves an attacker's domain to 127.0.0.1 and
   posts to this port from inside the machine. Our own clients — Jarvis, curl, a script —
   send neither header, so the cost is nil.
