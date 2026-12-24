@@ -15,6 +15,7 @@ import com.blamechris.bedjetlocal.control.BedJetController
 import com.blamechris.bedjetlocal.protocol.StatusMode
 import com.blamechris.bedjetlocal.ui.AppContent
 import com.blamechris.bedjetlocal.ui.BedJetTheme
+import com.blamechris.bedjetlocal.ui.CONFIRM_LIMIT_MS
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -223,6 +224,89 @@ class ScreenTest {
         tag("mode-cool").assertIsNotEnabled()
         tag("mode-heat").assertIsNotEnabled()
         tag("off-button").assertIsEnabled()
+    }
+
+    @Test
+    fun `an unanswered question lapses after its time limit and sends nothing`() {
+        val rig = BedRig(running = StatusMode.COOL)
+        show(rig)
+        tag("mode-heat").tap()
+        settle(rig, 100)
+        tag("heat-confirm").assertExists()
+        assertTrue(tag("heat-confirm").texts().contains("withdrawn if it is not answered"))
+
+        settle(rig, CONFIRM_LIMIT_MS - 1_000)
+        tag("heat-confirm").assertExists()
+
+        settle(rig, 1_000)
+        tag("heat-confirm").assertDoesNotExist()
+        rule.onAllNodes(hasText("Start heat")).assertCountEquals(0)
+        settle(rig, 3_000)
+        assertTrue(rig.writes.isEmpty())
+
+        // Asking again gives a fresh question with its own full time limit.
+        tag("mode-heat").tap()
+        settle(rig, CONFIRM_LIMIT_MS - 1_000)
+        rule.onNodeWithText("Start heat").tap()
+        settle(rig, 3_000)
+        assertEquals(listOf(listOf(1, 3)), rig.writes)
+    }
+
+    @Test
+    fun `a yes that lands after the limit but before the card is redrawn withdraws it and sends nothing`() {
+        val rig = BedRig(running = StatusMode.COOL)
+        show(rig)
+        tag("mode-dry").tap()
+        settle(rig, 100)
+        tag("attended-confirm").assertExists()
+
+        // Time passes but the once-a-second ticker has not run yet, so the card is still drawn.
+        rig.scheduler.advanceTimeBy(CONFIRM_LIMIT_MS)
+        rig.scheduler.runCurrent()
+        rule.waitForIdle()
+        tag("attended-confirm").assertExists()
+
+        rule.onNodeWithText("I am at the bed, send it").tap()
+        settle(rig, 3_000)
+        tag("attended-confirm").assertDoesNotExist()
+        assertTrue(rig.writes.isEmpty())
+    }
+
+    /**
+     * A timer while heating asks twice. The second card carries the heat answer already given,
+     * and has its own limit: a "yes" 1 ms before it sends, a "yes" at it sends nothing. The
+     * ticker is held back in both, so only the tap's own clock check decides.
+     */
+    private fun answerSecondCardAfter(ms: Long): BedRig {
+        val rig = BedRig(running = StatusMode.HEAT)
+        show(rig)
+        rule.onNodeWithText("Set timer").tap()
+        settle(rig, 100)
+        rule.onNodeWithText("Yes, send it").tap()
+        // The second card is asked at this tap, so the 100 ms settled here count towards it.
+        settle(rig, 100)
+        tag("attended-confirm").assertExists()
+        rig.scheduler.advanceTimeBy(ms - 100)
+        rig.scheduler.runCurrent()
+        rule.waitForIdle()
+        tag("attended-confirm").assertExists()
+        rule.onNodeWithText("I am at the bed, send it").tap()
+        settle(rig, 3_000)
+        return rig
+    }
+
+    @Test
+    fun `the second card of a heating timer still sends 1 ms before its limit`() {
+        val rig = answerSecondCardAfter(CONFIRM_LIMIT_MS - 1)
+        assertEquals(listOf(listOf(2, 1, 0)), rig.writes)
+    }
+
+    @Test
+    fun `the second card of a heating timer sends nothing once its limit is reached`() {
+        val rig = answerSecondCardAfter(CONFIRM_LIMIT_MS)
+        tag("attended-confirm").assertDoesNotExist()
+        tag("heat-confirm").assertDoesNotExist()
+        assertTrue(rig.writes.isEmpty())
     }
 
     // i

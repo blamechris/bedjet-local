@@ -47,6 +47,11 @@ fun outcomeView(outcome: CommandOutcome): OutcomeView = when (outcome) {
 
 const val PROGRESS_TEXT = "Sending… waiting for the bed to confirm"
 const val BUSY_NOTE = "Still waiting for the bed to confirm the last command."
+
+/** How long a confirmation card waits for an answer before it is withdrawn unanswered. */
+const val CONFIRM_LIMIT_MS = 30_000L
+const val CONFIRM_LAPSE_NOTE =
+    "This question is withdrawn if it is not answered within ${CONFIRM_LIMIT_MS / 1000} s. Nothing is sent."
 const val RELEASE_NOTE = "Closing the app releases the bed's Bluetooth connection. It does not switch the bed off."
 const val NO_DAEMON_HINT =
     "If the Mac daemon holds the bed, tap your 'BedJet Hand Back' shortcut or set the daemon address in Settings."

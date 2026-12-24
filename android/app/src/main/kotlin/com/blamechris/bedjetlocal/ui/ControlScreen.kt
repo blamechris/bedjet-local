@@ -59,7 +59,11 @@ private data class Pending(
     val attendedKey: String?,
     /** The last result on screen when the question was asked. */
     val askedAfter: OutcomeReport?,
+    /** When the question was asked, on the graph's clock. It lapses [CONFIRM_LIMIT_MS] later. */
+    val askedAtMs: Long,
 ) {
+    fun lapsed(nowMs: Long): Boolean = nowMs - askedAtMs >= CONFIRM_LIMIT_MS
+
     /** False for a timer or target change on a bed that is (or may be) already heating. */
     val startsHeat: Boolean get() = command is BedCommand.Mode || command is BedCommand.RunPreset
 }
@@ -81,11 +85,13 @@ fun ControlScreen(graph: AppGraph, snap: BedSnapshot, now: Long, scroll: ScrollS
     val controlsEnabled = snap.inProgress == null && snap.link == LinkState.CONNECTED && !stale
 
     // A question is only good for the moment it was asked in. Anything that changes what the
-    // bed is doing (a command starting, OFF included, or the link going) withdraws it.
-    LaunchedEffect(snap.inProgress, snap.link, snap.lastOutcome, stale) {
+    // bed is doing (a command starting, OFF included, or the link going) withdraws it, and so
+    // does time: a "yes" given minutes later answers a question about a bed that may since
+    // have changed, so an unanswered question lapses after CONFIRM_LIMIT_MS.
+    LaunchedEffect(snap.inProgress, snap.link, snap.lastOutcome, stale, now) {
         val asked = pending ?: return@LaunchedEffect
         if (snap.inProgress != null || snap.link != LinkState.CONNECTED || stale ||
-            snap.lastOutcome !== asked.askedAfter
+            snap.lastOutcome !== asked.askedAfter || asked.lapsed(now)
         ) {
             pending = null
         }
@@ -97,8 +103,10 @@ fun ControlScreen(graph: AppGraph, snap: BedSnapshot, now: Long, scroll: ScrollS
         busy = false
         when (val gate = graph.controller.request(command, confirm)) {
             Gate.Started -> pending = null
-            Gate.NeedsHeatConfirmation -> pending = Pending(command, confirm, null, snap.lastOutcome)
-            is Gate.NeedsAttendedConfirmation -> pending = Pending(command, confirm, gate.what, snap.lastOutcome)
+            Gate.NeedsHeatConfirmation ->
+                pending = Pending(command, confirm, null, snap.lastOutcome, graph.nowMs())
+            is Gate.NeedsAttendedConfirmation ->
+                pending = Pending(command, confirm, gate.what, snap.lastOutcome, graph.nowMs())
             Gate.Busy -> {
                 busy = true
                 pending = null
@@ -118,13 +126,18 @@ fun ControlScreen(graph: AppGraph, snap: BedSnapshot, now: Long, scroll: ScrollS
     if (busy && snap.inProgress != null) Text(BUSY_NOTE, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
     pending?.let { p ->
+        // The ticker that withdraws a lapsed question runs about once a second, so a tap can
+        // land just after the limit and before the card is gone. Such a tap withdraws it too.
+        fun answer(confirmed: Confirmations) {
+            if (p.lapsed(graph.nowMs())) pending = null else fire(p.command, confirmed)
+        }
         if (p.attendedKey == null) {
             ConfirmCard(
                 tag = "heat-confirm",
                 text = "${describeCommand(p.command)}\n\n" +
                     if (p.startsHeat) HEAT_CONFIRM_TEXT else HEAT_CHANGE_CONFIRM_TEXT,
                 yes = if (p.startsHeat) "Start heat" else "Yes, send it",
-                onYes = { fire(p.command, p.confirm.copy(heat = true)) },
+                onYes = { answer(p.confirm.copy(heat = true)) },
                 onCancel = { pending = null },
             )
         } else {
@@ -132,7 +145,7 @@ fun ControlScreen(graph: AppGraph, snap: BedSnapshot, now: Long, scroll: ScrollS
                 tag = "attended-confirm",
                 text = "${describeCommand(p.command)}\n\n${attendedConfirmTextFor(p.attendedKey)}",
                 yes = "I am at the bed, send it",
-                onYes = { fire(p.command, p.confirm.copy(attended = true)) },
+                onYes = { answer(p.confirm.copy(attended = true)) },
                 onCancel = { pending = null },
             )
         }
@@ -307,6 +320,7 @@ private fun ConfirmCard(tag: String, text: String, yes: String, onYes: () -> Uni
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(text)
+            Text(CONFIRM_LAPSE_NOTE, fontSize = 13.sp)
             Button(onClick = onYes, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(yes) }
             OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Cancel") }
         }
