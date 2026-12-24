@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from bedjet_local.protocol.constants import STATUS_UUID, StatusMode
+from bedjet_local.protocol.constants import STATUS_UUID, StatusMode, compute_checksum
 from bedjet_local.protocol.decode import decode_status, looks_like_packet_start
 from bedjet_local.service.commander import Commander, CommandRefused, CommandUnverified
 from bedjet_local.service.reader import StatusReader
@@ -30,12 +30,18 @@ CORRUPT_TAIL = (FIXTURES / "corrupt_tail_fragment.bin").read_bytes()
 RUNNING = build_status(mode=StatusMode.COOL, target=50)
 
 
-def test_the_corrupt_fragment_still_decodes_to_standby() -> None:
-    """The trap itself, preserved. This is why field values alone cannot be trusted."""
+def test_the_corrupt_fragment_is_never_believed() -> None:
+    """The trap itself, preserved. This is why field values alone cannot be trusted.
+
+    Until #57 these bytes decoded to ``mode=standby``. The decoder now reads no field beyond
+    the length the header declares, and this fragment's third byte "declares" a 5-byte
+    packet, so the misleading standby no longer appears at all. The checksum still fails,
+    and the packet must still never be believed.
+    """
     packet = decode_status(CORRUPT_TAIL)
-    assert packet.mode is StatusMode.STANDBY, "the misleading decode is the whole point"
+    assert packet.mode is None, "no field is read past the declared length (#57)"
     assert packet.checksum_ok is False
-    assert not packet.is_trustworthy, "but it must never be believed"
+    assert not packet.is_trustworthy, "it must never be believed"
 
 
 def test_the_corrupt_fragment_is_rejected_as_a_packet_start() -> None:
@@ -182,3 +188,20 @@ async def test_commander_lets_the_transport_choose_the_write_type() -> None:
     assert transport.write_responses == [None], (
         "the commander must leave the write type to the transport, not hardcode it"
     )
+
+
+async def test_reader_never_publishes_a_short_declared_packet() -> None:
+    """#57: a checksum covers only the declared bytes, so a packet declaring too few is
+    dropped even though its checksum passes."""
+    short = bytearray(build_status())
+    short[2] = 18 - 4  # declares 18 bytes: its checksum byte sits where ambient is read
+    short[17] = compute_checksum(bytes(short[:17]))
+    transport = MockTransport()
+    await transport.connect("mock")
+    published: list[object] = []
+    reader = StatusReader(transport, lambda state, packet: published.append(state))
+    await reader.start()
+
+    transport.emit(STATUS_UUID, bytes(short))
+
+    assert published == []

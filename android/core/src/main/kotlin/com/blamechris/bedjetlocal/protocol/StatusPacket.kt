@@ -33,7 +33,10 @@ class StatusPacket(
     /**
      * Whether this packet's fields may be believed. **Anything that acts on device state must
      * gate on this** (RL-017: a tail fragment once decoded as "standby" and was accepted as
-     * proof that a heater had switched off).
+     * proof that a heater had switched off). The checksum covers only the bytes the header
+     * declares, so the declared length must also reach every field device state is built
+     * from ([MIN_TRUSTED_LENGTH], #57).
      */
-    val isTrustworthy: Boolean get() = checksumOk == true && isComplete
+    val isTrustworthy: Boolean
+        get() = checksumOk == true && isComplete && (expectedTotal ?: 0) >= MIN_TRUSTED_LENGTH
 }

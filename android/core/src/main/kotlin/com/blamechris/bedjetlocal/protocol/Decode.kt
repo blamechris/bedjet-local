@@ -10,8 +10,9 @@ object Decode {
 
     private fun temp(data: ByteArray, offset: Int): Double? = u8(data, offset)?.let(::tempByteToC)
 
-    fun decodeStatus(data: ByteArray): StatusPacket {
-        if (data.isEmpty()) return StatusPacket(raw = data, anomalies = listOf("empty packet"))
+    fun decodeStatus(full: ByteArray): StatusPacket {
+        if (full.isEmpty()) return StatusPacket(raw = full, anomalies = listOf("empty packet"))
+        var data = full
         val anomalies = mutableListOf<String>()
 
         val packetFormat = u8(data, Offset.PACKET_FORMAT)
@@ -27,10 +28,21 @@ object Decode {
             anomalies += "incomplete packet: header declares ${declaredLength + HEADER_LENGTH} " +
                 "bytes, got ${data.size}"
         }
-        if (data.size < MIN_STATUS_LENGTH) {
-            anomalies += "packet too short: ${data.size} bytes"
+        // Fields are read only from bytes the checksum covers (#57). Once the whole declared
+        // packet is here, that is the declared region minus its last byte, the checksum.
+        // Bytes beyond the declared length are never read as fields, however many arrived.
+        if (declaredLength != null && full.size >= declaredLength + HEADER_LENGTH) {
+            val fieldEnd = maxOf(declaredLength + HEADER_LENGTH - 1, 0)
+            if (fieldEnd < FIELDS_END) {
+                anomalies += "header declares ${declaredLength + HEADER_LENGTH} bytes, which ends " +
+                    "the checked fields at offset ${fieldEnd - 1}; nothing past it is read"
+            }
+            data = full.copyOfRange(0, fieldEnd)
+        }
+        if (full.size < MIN_STATUS_LENGTH) {
+            anomalies += "packet too short: ${full.size} bytes"
             return StatusPacket(
-                raw = data,
+                raw = full,
                 packetFormat = packetFormat,
                 packetType = packetType,
                 declaredLength = declaredLength,
@@ -38,11 +50,14 @@ object Decode {
             )
         }
 
-        val hours = u8(data, Offset.TIME_HOURS)!!
-        val minutes = u8(data, Offset.TIME_MINUTES)!!
-        val seconds = u8(data, Offset.TIME_SECONDS)!!
-        val timeRemainingS = hours * 3600 + minutes * 60 + seconds
-        if (minutes > 59 || seconds > 59) anomalies += "implausible time remaining"
+        val hours = u8(data, Offset.TIME_HOURS)
+        val minutes = u8(data, Offset.TIME_MINUTES)
+        val seconds = u8(data, Offset.TIME_SECONDS)
+        var timeRemainingS: Int? = null
+        if (hours != null && minutes != null && seconds != null) {
+            timeRemainingS = hours * 3600 + minutes * 60 + seconds
+            if (minutes > 59 || seconds > 59) anomalies += "implausible time remaining"
+        }
 
         // Bytes 13-14 are the range the device permits in its CURRENT mode (RL-013).
         val minTempC = temp(data, Offset.MIN_TEMP)
@@ -65,23 +80,25 @@ object Decode {
                 "this mode ($minTempC-$maxTempC C)"
         }
 
-        val modeRaw = u8(data, Offset.MODE)!!
-        val mode = StatusMode.fromRaw(modeRaw)
-        if (mode == null) {
+        val modeRaw = u8(data, Offset.MODE)
+        val mode = modeRaw?.let(StatusMode::fromRaw)
+        if (modeRaw != null && mode == null) {
             anomalies += "status mode 0x%02x is not a verified mode".format(modeRaw)
         }
 
-        val fanStep = u8(data, Offset.FAN_STEP)!!
+        val fanStep = u8(data, Offset.FAN_STEP)
         var fanPercent: Int? = null
-        if (fanStep in FAN_STEP_MIN..FAN_STEP_MAX) {
-            fanPercent = fanStepToPercent(fanStep)
-        } else {
-            anomalies += "fan step $fanStep outside $FAN_STEP_MIN-$FAN_STEP_MAX"
+        if (fanStep != null) {
+            if (fanStep in FAN_STEP_MIN..FAN_STEP_MAX) {
+                fanPercent = fanStepToPercent(fanStep)
+            } else {
+                anomalies += "fan step $fanStep outside $FAN_STEP_MIN-$FAN_STEP_MAX"
+            }
         }
 
         var checksumOk: Boolean? = null
-        if (declaredLength != null && data.size >= declaredLength + HEADER_LENGTH) {
-            checksumOk = verifyChecksum(data.copyOfRange(0, declaredLength + HEADER_LENGTH))
+        if (declaredLength != null && full.size >= declaredLength + HEADER_LENGTH) {
+            checksumOk = verifyChecksum(full.copyOfRange(0, declaredLength + HEADER_LENGTH))
             if (!checksumOk) {
                 anomalies += "checksum mismatch: the packet is corrupt or mis-reassembled"
             }
@@ -99,7 +116,7 @@ object Decode {
         val maxRuntimeS = if (maxH != null && maxM != null) maxH * 3600 + maxM * 60 else null
 
         return StatusPacket(
-            raw = data,
+            raw = full,
             packetFormat = packetFormat,
             packetType = packetType,
             declaredLength = declaredLength,

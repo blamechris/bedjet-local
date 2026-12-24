@@ -2,6 +2,7 @@ package com.blamechris.bedjetlocal
 
 import com.blamechris.bedjetlocal.device.Power
 import com.blamechris.bedjetlocal.protocol.Gatt
+import com.blamechris.bedjetlocal.protocol.MIN_TRUSTED_LENGTH
 import com.blamechris.bedjetlocal.protocol.StatusMode
 import com.blamechris.bedjetlocal.service.StatusReader
 import com.blamechris.bedjetlocal.transport.FakeBedJet
@@ -15,6 +16,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -145,7 +147,8 @@ class ReaderTest {
         val body = hex("01 56 07 01 00 00 00 30 30 00")
         val short = body + com.blamechris.bedjetlocal.protocol.computeChecksum(body).toByte()
         val packet = com.blamechris.bedjetlocal.protocol.Decode.decodeStatus(short)
-        assertTrue("the packet layer alone would trust it", packet.isTrustworthy)
+        assertTrue("its checksum passes", packet.checksumOk == true && packet.isComplete)
+        assertFalse("the packet layer itself does not trust it (#57)", packet.isTrustworthy)
         transport.notify!!(short)
         runCurrent()
         assertNull(reader.readings.value)
@@ -163,12 +166,16 @@ class ReaderTest {
         val transport = ScriptedTransport()
         val reader = StatusReader(transport, backgroundScope) { testScheduler.currentTime }
         reader.start()
-        val under = cut(StatusReader.MIN_TRUSTED_LENGTH - 1)
-        assertTrue(com.blamechris.bedjetlocal.protocol.Decode.decodeStatus(under).isTrustworthy)
-        transport.notify!!(under) // its checksum byte sits where the last field is read
+        val under = cut(MIN_TRUSTED_LENGTH - 1)
+        val decoded = com.blamechris.bedjetlocal.protocol.Decode.decodeStatus(under)
+        assertTrue("its checksum passes", decoded.checksumOk == true && decoded.isComplete)
+        // ...but its checksum byte sits where the last field is read: never trustworthy (#57).
+        assertFalse(decoded.isTrustworthy)
+        assertNull("a field outside the checked fields is not read", decoded.ambientTempC)
+        transport.notify!!(under)
         runCurrent()
         assertNull(reader.readings.value)
-        transport.notify!!(cut(StatusReader.MIN_TRUSTED_LENGTH))
+        transport.notify!!(cut(MIN_TRUSTED_LENGTH))
         runCurrent()
         assertEquals(StatusMode.COOL, reader.readings.value!!.state.mode)
     }

@@ -17,7 +17,12 @@ from pathlib import Path
 from typing import Any
 
 from bedjet_local.device.state import BedJetState
-from bedjet_local.protocol.constants import CommandMode, compute_checksum
+from bedjet_local.protocol.constants import (
+    HEADER_LENGTH,
+    MIN_TRUSTED_LENGTH,
+    CommandMode,
+    compute_checksum,
+)
 from bedjet_local.protocol.decode import decode_status, looks_like_packet_start
 from bedjet_local.protocol.encode import (
     CommandError,
@@ -39,6 +44,7 @@ SCHEMA = 1
 COOL_FIXTURE = "cool_fan50_target75f"
 MODE_OFFSET = 9
 FAN_STEP_OFFSET = 10
+PAYLOAD_LENGTH_OFFSET = 2
 CHECKSUM_OFFSET = 30
 VALID_FIXTURES = (
     "cool_fan50_target75f",
@@ -96,6 +102,18 @@ def _with_byte(data: bytes, offset: int, value: int, *, refresh_checksum: bool) 
     return bytes(out)
 
 
+def _declaring(data: bytes, total: int, *, keep_tail: bool) -> bytes:
+    """``data`` with its header declaring ``total`` bytes and a checksum that passes for them.
+
+    With ``keep_tail`` the bytes past ``total`` are still sent: a checksum over the declared
+    region passes while the fields beyond it are unchecked (#57).
+    """
+    out = bytearray(data)
+    out[PAYLOAD_LENGTH_OFFSET] = total - HEADER_LENGTH
+    out[total - 1] = compute_checksum(bytes(out[: total - 1]))
+    return bytes(out if keep_tail else out[:total])
+
+
 def _decode_vectors() -> list[dict[str, Any]]:
     vectors = [
         _decode_vector(stem, "fixture", (FIXTURES / f"{stem}.bin").read_bytes())
@@ -120,6 +138,13 @@ def _decode_vectors() -> list[dict[str, Any]]:
             _with_byte(cool, FAN_STEP_OFFSET, 20, refresh_checksum=True),
         ),
         ("cool_tail_11_bytes", cool[20:31]),
+        # #57: the declared length must reach every field read. MIN_TRUSTED_LENGTH is 19.
+        ("cool_declares_8_tail_sent", _declaring(cool, 8, keep_tail=True)),
+        ("cool_declares_15_tail_sent", _declaring(cool, 15, keep_tail=True)),
+        ("cool_declares_15_only", _declaring(cool, 15, keep_tail=False)),
+        ("cool_declares_18_tail_sent", _declaring(cool, MIN_TRUSTED_LENGTH - 1, keep_tail=True)),
+        ("cool_declares_19_tail_sent", _declaring(cool, MIN_TRUSTED_LENGTH, keep_tail=True)),
+        ("cool_declares_19_only", _declaring(cool, MIN_TRUSTED_LENGTH, keep_tail=False)),
     ]
     vectors += [_decode_vector(n, "synthetic", d) for n, d in synthetic]
     return vectors
