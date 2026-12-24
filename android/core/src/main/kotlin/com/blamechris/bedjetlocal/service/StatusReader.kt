@@ -116,9 +116,9 @@ class StatusReader(
     }
 
     private fun publish(packet: StatusPacket) {
-        // A checksum only covers the bytes the header declares. A packet declaring fewer bytes
-        // than the fields we act on could pass it while those fields are unchecked.
-        if (!packet.isTrustworthy || (packet.expectedTotal ?: 0) < MIN_TRUSTED_LENGTH) {
+        // Includes the declared-length rule: a packet declaring fewer bytes than the fields we
+        // act on is never trustworthy, whatever its checksum says (StatusPacket, #57).
+        if (!packet.isTrustworthy) {
             rejectedChecksum++
             return
         }
@@ -127,12 +127,5 @@ class StatusReader(
 
     companion object {
         const val FOLLOW_UP_READ_TIMEOUT_MS = 5_000L
-
-        /**
-         * The shortest declared packet whose checksum covers every field we read. The last
-         * field read is at offset 17 and the checksum is the last declared byte, so 18 would
-         * put the checksum byte itself where that field is read.
-         */
-        const val MIN_TRUSTED_LENGTH = 19
     }
 }

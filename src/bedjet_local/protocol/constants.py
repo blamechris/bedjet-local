@@ -107,6 +107,19 @@ OBSERVED_PACKET_LENGTH: Final = 31
 
 MIN_STATUS_LENGTH: Final = 11
 
+#: The shortest declared packet (header included) whose checksum covers every field anything
+#: acts on: countdown, temperatures, mode, fan, the per-mode limits, turbo time and, last,
+#: the ambient temperature at offset 17. The checksum is the last declared byte, so a declared
+#: total of 18 would put the checksum byte itself where ambient is read. A packet declaring
+#: less is never trustworthy (#57). Later fields (shutdown reason, sequence step and the other
+#: metadata from offset 18) are informational: on a shorter declaration they decode as None,
+#: never as unchecked bytes.
+MIN_TRUSTED_LENGTH: Final = 19
+
+#: One past the last field offset the decoder knows (``Offset.NOTIFY_CODE``). A complete
+#: packet whose declared region ends before this is decoded only as far as it declares.
+FIELDS_END: Final = 30
+
 PACKET_FORMAT_V3_HOME: Final = 0x56
 PACKET_FORMAT_DEBUG: Final = 0x05
 PACKET_TYPE_STATUS: Final = 0x01

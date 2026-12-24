@@ -12,6 +12,7 @@ import pytest
 
 from bedjet_local.protocol.constants import (
     HEADER_LENGTH,
+    MIN_TRUSTED_LENGTH,
     OBSERVED_PACKET_LENGTH,
     Offset,
     StatusMode,
@@ -255,3 +256,58 @@ def test_reassembly_concatenates() -> None:
     first = build_status(partial=1)[:20]
     remainder = bytes([0xAA, 0xBB])
     assert reassemble(first, remainder) == first + remainder
+
+
+# ── Declared length must reach every field read (#57) ───────────────────────────────────
+
+
+def declaring(total: int, *, keep_tail: bool = True) -> bytes:
+    """A well-formed packet whose header declares ``total`` bytes, with a checksum that
+    passes for those bytes. With ``keep_tail`` the rest of the 31 bytes is still sent."""
+    data = bytearray(build_status())
+    data[Offset.PAYLOAD_LENGTH] = total - HEADER_LENGTH
+    data[total - 1] = compute_checksum(bytes(data[: total - 1]))
+    return bytes(data if keep_tail else data[:total])
+
+
+@pytest.mark.parametrize("keep_tail", [True, False])
+def test_a_short_declared_packet_with_a_valid_checksum_is_not_trustworthy(
+    keep_tail: bool,
+) -> None:
+    packet = decode_status(declaring(MIN_TRUSTED_LENGTH - 1, keep_tail=keep_tail))
+    assert packet.checksum_ok is True
+    assert packet.is_complete
+    assert not packet.is_trustworthy, "its checksum byte sits where ambient is read"
+
+
+def test_fields_past_the_declared_length_are_never_read() -> None:
+    packet = decode_status(declaring(15))
+    assert packet.checksum_ok is True
+    assert packet.min_temp_c == 19.0, "inside the checked region"
+    assert packet.max_temp_c is None, "offset 14 is this packet's checksum byte"
+    assert packet.ambient_temp_c is None
+    assert packet.turbo_elapsed_s is None
+    assert any("header declares 15 bytes" in a for a in packet.anomalies)
+    assert not packet.is_trustworthy
+
+
+def test_the_shortest_trusted_declaration_covers_every_state_field() -> None:
+    packet = decode_status(declaring(MIN_TRUSTED_LENGTH))
+    assert packet.is_trustworthy
+    assert packet.ambient_temp_c == 21.0
+    assert packet.shutdown_reason is None, "offset 18 is this packet's checksum byte"
+    assert packet.sequence_step is None, "informational, and outside the declaration"
+    assert packet.unknown_region == b""
+
+
+def test_a_zero_length_declaration_reads_no_packet_type_from_its_checksum_slot() -> None:
+    packet = decode_status(declaring(HEADER_LENGTH))
+    assert packet.checksum_ok is True
+    assert packet.packet_type is None
+    assert not packet.is_trustworthy
+
+
+def test_a_packet_declaring_its_full_length_reads_every_field() -> None:
+    packet = decode_status(build_status())
+    assert packet.is_trustworthy
+    assert not any("header declares" in a for a in packet.anomalies)

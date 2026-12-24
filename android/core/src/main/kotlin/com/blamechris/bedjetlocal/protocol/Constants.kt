@@ -36,6 +36,18 @@ internal object Offset {
 
 internal const val HEADER_LENGTH = 4
 internal const val MIN_STATUS_LENGTH = 11
+
+/**
+ * The shortest declared packet (header included) whose checksum covers every field anything
+ * acts on; the last is the ambient temperature at offset 17. The checksum is the last
+ * declared byte, so a declared total of 18 would put the checksum byte itself where ambient
+ * is read (#57). Fields from offset 18 are informational and decode as null on a shorter
+ * declaration. Mirror of `MIN_TRUSTED_LENGTH` in Python.
+ */
+const val MIN_TRUSTED_LENGTH = 19
+
+/** One past the last field offset the Python decoder knows (`Offset.NOTIFY_CODE`). */
+internal const val FIELDS_END = 30
 internal const val PACKET_FORMAT_V3_HOME = 0x56
 internal const val PACKET_FORMAT_DEBUG = 0x05
 

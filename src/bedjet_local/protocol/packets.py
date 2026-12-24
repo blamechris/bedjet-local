@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .constants import HEADER_LENGTH, StatusMode
+from .constants import HEADER_LENGTH, MIN_TRUSTED_LENGTH, StatusMode
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,8 +119,17 @@ class StatusPacket:
         ``power=off mode=standby``, purely because its tenth byte happened to be zero, and
         was accepted as proof that a heater had switched off. The checksum that would have
         caught it existed and was simply not consulted.
+
+        The checksum covers only the bytes the header declares, so the declared length must
+        also reach every field device state is built from (:data:`MIN_TRUSTED_LENGTH`, #57).
         """
-        return self.checksum_ok is True and self.is_complete
+        total = self.expected_total
+        return (
+            self.checksum_ok is True
+            and self.is_complete
+            and total is not None
+            and total >= MIN_TRUSTED_LENGTH
+        )
 
     @property
     def is_plausible(self) -> bool:

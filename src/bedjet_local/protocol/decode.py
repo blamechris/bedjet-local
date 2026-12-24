@@ -17,6 +17,7 @@ from .constants import (
     ABSOLUTE_MIN_C,
     FAN_STEP_MAX,
     FAN_STEP_MIN,
+    FIELDS_END,
     HEADER_LENGTH,
     MIN_STATUS_LENGTH,
     PACKET_FORMAT_DEBUG,
@@ -90,10 +91,27 @@ def decode_status(data: bytes) -> StatusPacket:
             f"got {len(data)}"
         )
 
-    if len(data) < MIN_STATUS_LENGTH:
-        anomalies.append(f"packet too short: {len(data)} bytes (need >= {MIN_STATUS_LENGTH})")
+    # Fields are read only from bytes the checksum covers (#57). Once the whole declared
+    # packet is here, that is the declared region minus its last byte, the checksum. Bytes
+    # beyond the declared length, however many arrived, are never read as fields: a packet
+    # that declares too little must not have its unchecked tail believed.
+    full = bytes(data)
+    if declared_length is not None and len(data) >= declared_length + HEADER_LENGTH:
+        field_end = max(declared_length + HEADER_LENGTH - 1, 0)
+        if field_end < FIELDS_END:
+            anomalies.append(
+                f"header declares {declared_length + HEADER_LENGTH} bytes, which ends the "
+                f"checked fields at offset {field_end - 1}; nothing past it is read"
+            )
+        data = full[:field_end]
+        if field_end <= Offset.PACKET_TYPE:
+            # A zero payload length puts the checksum where the packet type is read.
+            packet_type = None
+
+    if len(full) < MIN_STATUS_LENGTH:
+        anomalies.append(f"packet too short: {len(full)} bytes (need >= {MIN_STATUS_LENGTH})")
         return StatusPacket(
-            raw=bytes(data),
+            raw=full,
             header=header,
             is_partial=is_partial,
             packet_format=packet_format,
@@ -185,8 +203,8 @@ def decode_status(data: bytes) -> StatusPacket:
     # This is genuine integrity checking AND an independent proof that reassembly worked —
     # a mis-joined packet would not sum to zero.
     checksum_ok: bool | None = None
-    if declared_length is not None and len(data) >= declared_length + HEADER_LENGTH:
-        whole = data[: declared_length + HEADER_LENGTH]
+    if declared_length is not None and len(full) >= declared_length + HEADER_LENGTH:
+        whole = full[: declared_length + HEADER_LENGTH]
         checksum_ok = verify_checksum(whole)
         if not checksum_ok:
             anomalies.append(
@@ -197,7 +215,7 @@ def decode_status(data: bytes) -> StatusPacket:
     unknown_region = bytes(data[UNKNOWN_REGION.start : min(UNKNOWN_REGION.stop, len(data))])
 
     return StatusPacket(
-        raw=bytes(data),
+        raw=full,
         header=header,
         is_partial=is_partial,
         packet_format=packet_format,
