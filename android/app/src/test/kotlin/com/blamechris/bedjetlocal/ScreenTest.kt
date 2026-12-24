@@ -272,6 +272,43 @@ class ScreenTest {
         assertTrue(rig.writes.isEmpty())
     }
 
+    /**
+     * A timer while heating asks twice. The second card carries the heat answer already given,
+     * and has its own limit: a "yes" 1 ms before it sends, a "yes" at it sends nothing. The
+     * ticker is held back in both, so only the tap's own clock check decides.
+     */
+    private fun answerSecondCardAfter(ms: Long): BedRig {
+        val rig = BedRig(running = StatusMode.HEAT)
+        show(rig)
+        rule.onNodeWithText("Set timer").tap()
+        settle(rig, 100)
+        rule.onNodeWithText("Yes, send it").tap()
+        // The second card is asked at this tap, so the 100 ms settled here count towards it.
+        settle(rig, 100)
+        tag("attended-confirm").assertExists()
+        rig.scheduler.advanceTimeBy(ms - 100)
+        rig.scheduler.runCurrent()
+        rule.waitForIdle()
+        tag("attended-confirm").assertExists()
+        rule.onNodeWithText("I am at the bed, send it").tap()
+        settle(rig, 3_000)
+        return rig
+    }
+
+    @Test
+    fun `the second card of a heating timer still sends 1 ms before its limit`() {
+        val rig = answerSecondCardAfter(CONFIRM_LIMIT_MS - 1)
+        assertEquals(listOf(listOf(2, 1, 0)), rig.writes)
+    }
+
+    @Test
+    fun `the second card of a heating timer sends nothing once its limit is reached`() {
+        val rig = answerSecondCardAfter(CONFIRM_LIMIT_MS)
+        tag("attended-confirm").assertDoesNotExist()
+        tag("heat-confirm").assertDoesNotExist()
+        assertTrue(rig.writes.isEmpty())
+    }
+
     // i
     @Test
     fun `the simulator banner shows only for the simulator graph`() {
