@@ -1,0 +1,319 @@
+{
+  "version": 92,
+  "compatibilityVersion": 90,
+  "title": "BedJet",
+  "categories": [
+    {
+      "id": "c40f4063-3759-5bf5-8c76-c2a63483645b",
+      "name": "BedJet",
+      "layoutType": "linear_list",
+      "shortcuts": [
+        {
+          "id": "cac426aa-31d1-55cc-a85c-f5f99458a480",
+          "executionType": "http",
+          "name": "BedJet OFF",
+          "description": "Turn the BedJet off",
+          "iconName": null,
+          "hidden": false,
+          "method": "POST",
+          "url": "http://{{bedjet_address}}/api/v1/command/off",
+          "timeout": 20000,
+          "launcherShortcut": true,
+          "quickSettingsTileShortcut": false,
+          "requestBodyType": "custom_text",
+          "bodyContent": "{}",
+          "contentType": "application/json",
+          "followRedirects": false,
+          "acceptCookies": false,
+          "headers": [
+            {
+              "key": "Authorization",
+              "value": "Bearer {{bedjet_token}}"
+            }
+          ],
+          "parameters": [],
+          "responseHandling": {
+            "uiType": "dialog",
+            "successOutput": "response",
+            "failureOutput": "detailed",
+            "jsonArrayAsTable": false,
+            "monospace": true
+          },
+          "excludeFromHistory": true,
+          "codeOnPrepare": "",
+          "codeOnSuccess": "",
+          "codeOnFailure": ""
+        },
+        {
+          "id": "6cd3471f-cf7e-5cff-a6b6-cdda3cfc3007",
+          "executionType": "http",
+          "name": "BedJet Cool",
+          "description": "Cool mode",
+          "iconName": null,
+          "hidden": false,
+          "method": "POST",
+          "url": "http://{{bedjet_address}}/api/v1/command/mode",
+          "timeout": 20000,
+          "launcherShortcut": true,
+          "quickSettingsTileShortcut": false,
+          "requestBodyType": "custom_text",
+          "bodyContent": "{\"mode\": \"cool\"}",
+          "contentType": "application/json",
+          "followRedirects": false,
+          "acceptCookies": false,
+          "headers": [
+            {
+              "key": "Authorization",
+              "value": "Bearer {{bedjet_token}}"
+            }
+          ],
+          "parameters": [],
+          "responseHandling": {
+            "uiType": "dialog",
+            "successOutput": "response",
+            "failureOutput": "detailed",
+            "jsonArrayAsTable": false,
+            "monospace": true
+          },
+          "excludeFromHistory": true,
+          "codeOnPrepare": "",
+          "codeOnSuccess": "",
+          "codeOnFailure": ""
+        },
+        {
+          "id": "284382c1-1072-5261-a47a-13f7cd8f5ce3",
+          "executionType": "http",
+          "name": "BedJet Heat",
+          "description": "Heat mode (asks first)",
+          "iconName": null,
+          "hidden": false,
+          "method": "POST",
+          "url": "http://{{bedjet_address}}/api/v1/command/mode",
+          "timeout": 20000,
+          "launcherShortcut": true,
+          "quickSettingsTileShortcut": false,
+          "requestBodyType": "custom_text",
+          "bodyContent": "{\"mode\": \"heat\"}",
+          "contentType": "application/json",
+          "followRedirects": false,
+          "acceptCookies": false,
+          "headers": [
+            {
+              "key": "Authorization",
+              "value": "Bearer {{bedjet_token}}"
+            }
+          ],
+          "parameters": [],
+          "responseHandling": {
+            "uiType": "dialog",
+            "successOutput": "response",
+            "failureOutput": "detailed",
+            "jsonArrayAsTable": false,
+            "monospace": true
+          },
+          "excludeFromHistory": true,
+          "codeOnPrepare": "",
+          "codeOnSuccess": "",
+          "codeOnFailure": "",
+          "confirmation": "simple"
+        },
+        {
+          "id": "4b613b94-2995-5829-8949-94149c7b86b7",
+          "executionType": "http",
+          "name": "BedJet Temp",
+          "description": "Set target temperature (asks for degrees F)",
+          "iconName": null,
+          "hidden": false,
+          "method": "POST",
+          "url": "http://{{bedjet_address}}/api/v1/command/temperature",
+          "timeout": 20000,
+          "launcherShortcut": true,
+          "quickSettingsTileShortcut": false,
+          "requestBodyType": "custom_text",
+          "bodyContent": "{\"fahrenheit\": {{temp_f}}}",
+          "contentType": "application/json",
+          "followRedirects": false,
+          "acceptCookies": false,
+          "headers": [
+            {
+              "key": "Authorization",
+              "value": "Bearer {{bedjet_token}}"
+            }
+          ],
+          "parameters": [],
+          "responseHandling": {
+            "uiType": "dialog",
+            "successOutput": "response",
+            "failureOutput": "detailed",
+            "jsonArrayAsTable": false,
+            "monospace": true
+          },
+          "excludeFromHistory": true,
+          "codeOnPrepare": "",
+          "codeOnSuccess": "",
+          "codeOnFailure": ""
+        },
+        {
+          "id": "a5158e05-ba7f-560e-aa38-fbf0fb7f1e63",
+          "executionType": "http",
+          "name": "BedJet Fan",
+          "description": "Set fan speed (asks for percent)",
+          "iconName": null,
+          "hidden": false,
+          "method": "POST",
+          "url": "http://{{bedjet_address}}/api/v1/command/fan",
+          "timeout": 20000,
+          "launcherShortcut": true,
+          "quickSettingsTileShortcut": false,
+          "requestBodyType": "custom_text",
+          "bodyContent": "{\"percent\": {{fan_pct}}}",
+          "contentType": "application/json",
+          "followRedirects": false,
+          "acceptCookies": false,
+          "headers": [
+            {
+              "key": "Authorization",
+              "value": "Bearer {{bedjet_token}}"
+            }
+          ],
+          "parameters": [],
+          "responseHandling": {
+            "uiType": "dialog",
+            "successOutput": "response",
+            "failureOutput": "detailed",
+            "jsonArrayAsTable": false,
+            "monospace": true
+          },
+          "excludeFromHistory": true,
+          "codeOnPrepare": "",
+          "codeOnSuccess": "",
+          "codeOnFailure": ""
+        },
+        {
+          "id": "1c7dc007-3e8c-5048-bbcf-684163bb3ec1",
+          "executionType": "http",
+          "name": "BedJet Status",
+          "description": "Show the current state",
+          "iconName": null,
+          "hidden": false,
+          "method": "GET",
+          "url": "http://{{bedjet_address}}/api/v1/state",
+          "timeout": 20000,
+          "launcherShortcut": true,
+          "quickSettingsTileShortcut": false,
+          "requestBodyType": "custom_text",
+          "bodyContent": "",
+          "contentType": null,
+          "followRedirects": false,
+          "acceptCookies": false,
+          "headers": [
+            {
+              "key": "Authorization",
+              "value": "Bearer {{bedjet_token}}"
+            }
+          ],
+          "parameters": [],
+          "responseHandling": {
+            "uiType": "dialog",
+            "successOutput": "response",
+            "failureOutput": "detailed",
+            "jsonArrayAsTable": false,
+            "monospace": true
+          },
+          "excludeFromHistory": true,
+          "codeOnPrepare": "",
+          "codeOnSuccess": "",
+          "codeOnFailure": ""
+        },
+        {
+          "id": "7a89a6ac-4ab7-574a-84b3-55b012bbcce2",
+          "executionType": "http",
+          "name": "BedJet Hand Back",
+          "description": "Release Bluetooth for 5 minutes so the BedJet app can connect",
+          "iconName": null,
+          "hidden": false,
+          "method": "POST",
+          "url": "http://{{bedjet_address}}/api/v1/link/yield",
+          "timeout": 20000,
+          "launcherShortcut": true,
+          "quickSettingsTileShortcut": false,
+          "requestBodyType": "custom_text",
+          "bodyContent": "{\"seconds\": 300}",
+          "contentType": "application/json",
+          "followRedirects": false,
+          "acceptCookies": false,
+          "headers": [
+            {
+              "key": "Authorization",
+              "value": "Bearer {{bedjet_token}}"
+            }
+          ],
+          "parameters": [],
+          "responseHandling": {
+            "uiType": "dialog",
+            "successOutput": "response",
+            "failureOutput": "detailed",
+            "jsonArrayAsTable": false,
+            "monospace": true
+          },
+          "excludeFromHistory": true,
+          "codeOnPrepare": "",
+          "codeOnSuccess": "",
+          "codeOnFailure": ""
+        }
+      ]
+    }
+  ],
+  "variables": [
+    {
+      "id": "9a9a8184-7664-538e-89ae-ab4e795fb178",
+      "key": "bedjet_address",
+      "type": "constant",
+      "value": "",
+      "rememberValue": false,
+      "urlEncode": false,
+      "jsonEncode": false,
+      "isExcludeValueFromExport": true,
+      "isSecret": false,
+      "title": "BedJet address",
+      "message": "The computer's address and port, as printed in the setup steps"
+    },
+    {
+      "id": "02c84635-74fd-5e65-aa84-b1d8ba137f19",
+      "key": "bedjet_token",
+      "type": "constant",
+      "value": "",
+      "rememberValue": false,
+      "urlEncode": false,
+      "jsonEncode": false,
+      "isExcludeValueFromExport": true,
+      "isSecret": true
+    },
+    {
+      "id": "cca8d43f-9124-5a83-b8ed-8e0f225a047c",
+      "key": "temp_f",
+      "type": "number",
+      "value": "",
+      "rememberValue": false,
+      "urlEncode": false,
+      "jsonEncode": false,
+      "isExcludeValueFromExport": false,
+      "isSecret": false,
+      "title": "Target temperature (F)",
+      "message": "Whole degrees Fahrenheit"
+    },
+    {
+      "id": "0c829740-7f6b-53d1-a0e3-0458afc28fd0",
+      "key": "fan_pct",
+      "type": "number",
+      "value": "",
+      "rememberValue": false,
+      "urlEncode": false,
+      "jsonEncode": false,
+      "isExcludeValueFromExport": false,
+      "isSecret": false,
+      "title": "Fan speed (percent)",
+      "message": "5 to 100, in steps of 5"
+    }
+  ]
+}

@@ -51,6 +51,11 @@ If the page does not load, check from the phone that `http://<ip>:8787/healthz` 
 3. Ctrl-C in the terminal stops the daemon.
 4. Unplug the BedJet at the wall. This always works.
 
+## One-tap buttons instead of the browser
+
+[`ANDROID-SHORTCUTS.md`](ANDROID-SHORTCUTS.md): an importable HTTP Shortcuts set, plus what
+Google documents about voice (short version: no voice trigger for one specific shortcut).
+
 ## Add to Home screen
 
 Chrome menu, then Add to Home screen. Over plain http this is a shortcut that opens in a
