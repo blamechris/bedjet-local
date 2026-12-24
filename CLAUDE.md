@@ -30,7 +30,7 @@ Rationale: [ADR-0001](docs/decisions/ADR-0001-architecture.md) (transport),
 ## Build & test
 
 ```bash
-uv sync                 # install
+uv sync --locked --extra dev   # install exactly the locked set
 make test               # unit + integration — the CI merge gate, no hardware
 make test-unit
 make test-integration

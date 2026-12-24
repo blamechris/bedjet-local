@@ -59,7 +59,7 @@ The short version:
 ## Quick start
 
 ```bash
-uv sync --extra dev
+uv sync --locked --extra dev
 ```
 
 Then, with the laptop **in the same room as the BedJet** (BLE is ~10 m and hates walls):
