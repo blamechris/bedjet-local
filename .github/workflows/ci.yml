@@ -30,13 +30,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
           # sha256 of uv-x86_64-unknown-linux-gnu.tar.gz, from the 0.14.0 release and
-          # re-hashed from the downloaded artifact. setup-uv v5 has no built-in checksum
-          # for this version, so without this line the binary is not verified at all.
+          # re-hashed from the downloaded artifact. setup-uv v10.4.2 bundles no checksum
+          # for this version, so this line is what verifies the binary. setup-uv checks it
+          # whichever host serves the archive (the Astral mirror by default since v7.6, or
+          # GitHub Releases as its fallback), and require-checksums makes the step fail
+          # rather than install an unverified binary if this line is ever lost.
           checksum: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
+          require-checksums: "true"
           # Only main uses the uv cache; a pull request neither restores nor saves one and
           # installs from scratch (#51). Installs are hash-checked against uv.lock either way.
           enable-cache: ${{ github.event_name == 'push' }}
@@ -51,13 +55,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
           # sha256 of uv-x86_64-unknown-linux-gnu.tar.gz, from the 0.14.0 release and
-          # re-hashed from the downloaded artifact. setup-uv v5 has no built-in checksum
-          # for this version, so without this line the binary is not verified at all.
+          # re-hashed from the downloaded artifact. setup-uv v10.4.2 bundles no checksum
+          # for this version, so this line is what verifies the binary. setup-uv checks it
+          # whichever host serves the archive (the Astral mirror by default since v7.6, or
+          # GitHub Releases as its fallback), and require-checksums makes the step fail
+          # rather than install an unverified binary if this line is ever lost.
           checksum: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
+          require-checksums: "true"
           # Only main uses the uv cache; a pull request neither restores nor saves one and
           # installs from scratch (#51). Installs are hash-checked against uv.lock either way.
           enable-cache: ${{ github.event_name == 'push' }}
