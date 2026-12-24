@@ -34,6 +34,9 @@ class BedRig(
     running: StatusMode? = null,
     registered: Boolean = true,
     simulator: Boolean = false,
+    scanner: Scanner = object : Scanner {
+        override fun scan(): Flow<Candidate> = emptyFlow()
+    },
 ) {
     val scheduler = TestCoroutineScheduler()
     val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
@@ -43,9 +46,7 @@ class BedRig(
         transport = bed,
         ownership = InMemoryOwnershipStore(if (registered) FakeBedJet.DEFAULT_ADDRESS else null),
         attended = InMemoryAttendedStore(),
-        scanner = object : Scanner {
-            override fun scan(): Flow<Candidate> = emptyFlow()
-        },
+        scanner = scanner,
         settings = InMemorySettings(),
         scope = scope,
         nowMs = { scheduler.currentTime },
