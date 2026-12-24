@@ -58,6 +58,10 @@ EXCLUDED_OPERATIONS = frozenset({"health", "stream_state"})
 #: 10 s); short enough that an agent is not left waiting on a hung socket.
 DEFAULT_TIMEOUT_S = 30.0
 
+#: The daemon's largest answer (the contract) is a few kilobytes. Anything past this is not
+#: an answer from it, and is not read into memory.
+MAX_RESPONSE_BYTES = 1 << 20
+
 MIN_TOKEN_LENGTH = 16
 
 _TAILNET_V4 = ipaddress.ip_network("100.64.0.0/10")
@@ -204,8 +208,20 @@ class DaemonClient:
                 # saw. The daemon never redirects, so one is an anomaly, not a hint.
                 allow_redirects=False,
             ) as response:
-                raw = await response.read()
-                text = raw.decode("utf-8", errors="replace")
+                raw = bytearray()
+                while len(raw) <= MAX_RESPONSE_BYTES:
+                    chunk = await response.content.read(64 * 1024)
+                    if not chunk:
+                        break
+                    raw += chunk
+                if len(raw) > MAX_RESPONSE_BYTES:
+                    return DaemonReply(
+                        status=response.status,
+                        body={"detail": f"answer larger than {MAX_RESPONSE_BYTES} bytes"},
+                        sent=True,
+                        malformed=True,
+                    )
+                text = bytes(raw).decode("utf-8", errors="replace")
                 try:
                     parsed: Any = json.loads(text) if text else {}
                 except json.JSONDecodeError:
@@ -469,7 +485,12 @@ class McpServer:
                 "http_status": reply.status,
                 "detail": f"the daemon's answer was not a JSON object: {reply.body['detail']!r}",
             }
-            if tool.physical:
+            if reply.status is not None and 400 <= reply.status < 500:
+                # Whatever produced the body — the daemon, or something in front of it —
+                # a 4xx is a rejection: the daemon answers every one of its own 4xx
+                # before sending anything to the device.
+                payload["device_was_written_to"] = False
+            elif tool.physical:
                 payload["device_was_written_to"] = True
                 payload["response"] = self._contract["failure_modes"]["unverified"]["response"]
             else:
