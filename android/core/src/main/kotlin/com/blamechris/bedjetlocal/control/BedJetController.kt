@@ -48,6 +48,8 @@ data class OutcomeReport(val outcome: CommandOutcome, val atMs: Long)
 data class BedSnapshot(
     val link: LinkState = LinkState.IDLE,
     val linkMessage: String? = null,
+    /** While [LinkState.UNREACHABLE]: what the radio itself said went wrong, if it said. */
+    val linkDetail: String? = null,
     /** The last trustworthy reading, kept (not reinterpreted) when the link drops. */
     val reading: BedJetState? = null,
     val readingAtMs: Long? = null,
@@ -143,6 +145,22 @@ class BedJetController(
     private val session = MutableStateFlow<Session?>(null)
     private val retryNow = Channel<Unit>(Channel.CONFLATED)
     private var linkJob: Job? = null
+
+    /** The most recent link loop, running or still releasing the link after being cancelled. */
+    private var lastLoop: Job? = null
+
+    /**
+     * Start a link loop once the previous one is completely gone. A cancelled loop still has
+     * its release to do (clear the link-lost handler, disconnect); a new loop that started
+     * before that finished would have its own handler cleared and its link closed under it.
+     */
+    private fun launchLoop(): Job {
+        val previous = lastLoop
+        return scope.launch {
+            previous?.cancelAndJoin()
+            linkLoop()
+        }.also { lastLoop = it }
+    }
     private var commandJob: Job? = null
     private var commandIsOff = false
 
@@ -162,7 +180,7 @@ class BedJetController(
             _snapshot.update { it.copy(link = LinkState.NOT_PAIRED, linkMessage = null) }
             return
         }
-        linkJob = scope.launch { linkLoop() }
+        linkJob = launchLoop()
     }
 
     /**
@@ -227,7 +245,11 @@ class BedJetController(
                 }
                 release(reader)
                 _snapshot.update {
-                    it.copy(link = LinkState.UNREACHABLE, linkMessage = UNREACHABLE_MESSAGE)
+                    it.copy(
+                        link = LinkState.UNREACHABLE,
+                        linkMessage = UNREACHABLE_MESSAGE,
+                        linkDetail = (e as? TransportException)?.message,
+                    )
                 }
                 withTimeoutOrNull(backoffMs) { retryNow.receive() }
                 backoffMs = (backoffMs * 2).coerceAtMost(MAX_RETRY_MS)
@@ -430,11 +452,8 @@ class BedJetController(
     private fun ownedSession(): Session? {
         val live = session.value ?: return null
         if (live.address.equals(ownership.registeredAddress(), ignoreCase = true)) return live
-        val stale = linkJob
-        linkJob = scope.launch {
-            stale?.cancelAndJoin()
-            linkLoop()
-        }
+        linkJob?.cancel()
+        linkJob = launchLoop()
         return null
     }
 
@@ -463,10 +482,17 @@ class BedJetController(
                     last = outcome.after
                 }
                 is CommandOutcome.AlreadySo -> Unit
-                is CommandOutcome.Refused -> return CommandOutcome.Refused(
-                    name,
-                    "Stopped at '${outcome.description}': ${outcome.reason}" + alreadySent(sent),
-                )
+                is CommandOutcome.Refused -> return if (sent.isEmpty()) {
+                    CommandOutcome.Refused(name, "Stopped at '${outcome.description}': ${outcome.reason}")
+                } else {
+                    // Earlier steps changed the bed. This is not "nothing was sent".
+                    CommandOutcome.Partial(
+                        name,
+                        sent.joinToString(", "),
+                        "Stopped at '${outcome.description}': ${outcome.reason}",
+                    )
+                }
+                is CommandOutcome.Partial -> error("a single step is never partial")
                 is CommandOutcome.Unverified -> return CommandOutcome.Unverified(
                     name,
                     (sent + outcome.sentHex).joinToString(", "),
@@ -487,9 +513,6 @@ class BedJetController(
         if (now.isStale(nowMs())) return true
         return mode == null || mode == StatusMode.HEAT || mode == StatusMode.TURBO
     }
-
-    private fun alreadySent(sent: List<String>): String =
-        if (sent.isEmpty()) "" else " Earlier steps were sent and confirmed (${sent.joinToString(", ")})."
 
     companion object {
         const val KEY_DRY = "dry"

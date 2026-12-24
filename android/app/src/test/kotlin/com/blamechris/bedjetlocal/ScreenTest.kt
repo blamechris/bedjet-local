@@ -3,6 +3,7 @@ package com.blamechris.bedjetlocal
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasText
@@ -201,6 +202,27 @@ class ScreenTest {
         settle(rig, 3_000)
         assertEquals(listOf(listOf(2, 1, 0)), rig.writes)
         assertTrue(tag("outcome-card").texts().contains("Confirmed by the bed"))
+    }
+
+    @Test
+    fun `a question is withdrawn when OFF is pressed, and stale readings disable everything but OFF`() {
+        val rig = BedRig(running = StatusMode.COOL)
+        show(rig)
+        tag("mode-heat").tap()
+        settle(rig, 100)
+        tag("heat-confirm").assertExists()
+        assertTrue(tag("heat-confirm").texts().contains("This will send: heat mode"))
+        tag("off-button").performClick()
+        settle(rig, 3_000)
+        tag("heat-confirm").assertDoesNotExist()
+        assertEquals(listOf(listOf(1, 1)), rig.writes)
+
+        rig.bed.silent = true
+        settle(rig, 11_000)
+        tag("stale-badge").assertExists()
+        tag("mode-cool").assertIsNotEnabled()
+        tag("mode-heat").assertIsNotEnabled()
+        tag("off-button").assertIsEnabled()
     }
 
     // i

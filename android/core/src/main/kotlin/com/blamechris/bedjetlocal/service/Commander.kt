@@ -45,6 +45,17 @@ sealed interface CommandOutcome {
     data class Refused(override val description: String, val reason: String) : CommandOutcome
 
     /**
+     * A sequence (a preset) whose earlier steps were sent and confirmed by the bed, and which
+     * then stopped before a later step, sending nothing more. The bed HAS changed. Never
+     * report this as "nothing was sent".
+     */
+    data class Partial(
+        override val description: String,
+        val sentHex: String,
+        val detail: String,
+    ) : CommandOutcome
+
+    /**
      * Bytes were handed to the radio and the bed did not visibly obey. It may have obeyed:
      * there is no acknowledgement in this protocol. Never report this as a failure to send.
      */

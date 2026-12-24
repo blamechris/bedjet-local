@@ -60,6 +60,11 @@ import java.util.concurrent.atomic.AtomicReference
  * - **Every callback runs on the main thread.** The link is opened with a main-thread handler,
  *   so notifications and [onLinkLost] reach the reader and the controller on the one thread
  *   they are confined to, never on a Bluetooth binder thread.
+ * - **Giving the slot back.** A link is closed with `disconnect()`, then `close()` once the
+ *   stack reports it down (or after [CLOSE_AFTER_MS] if it never does). `close()` straight
+ *   after `disconnect()` can leave the bed's single slot held until a supervision timeout.
+ * - **[disconnect] also ends a connection attempt.** One that is still scanning or opening
+ *   fails instead of opening a link nobody is waiting for.
  * - **One link at a time.** [connect] throws while a link is open or opening; it never
  *   replaces one. The caller disconnects first.
  *
@@ -86,6 +91,15 @@ class AndroidBleTransport(context: Context) : Transport {
     @Volatile private var gatt: BluetoothGatt? = null
     @Volatile private var linkUp = false
     @Volatile private var linkAddress: String? = null
+
+    /** Bumped by every [closeLink]; a connection attempt that sees it change gives up. */
+    @Volatile private var generation = 0
+
+    /** The attempt now waiting for its link to come up, so [closeLink] can fail it at once. */
+    @Volatile private var opening: CompletableDeferred<Unit>? = null
+
+    /** Links told to disconnect and not yet closed. Main thread only. */
+    private val closing = HashSet<BluetoothGatt>()
     private val pending = AtomicReference<Pending?>(null)
     private val subscribers = ConcurrentHashMap<UUID, (ByteArray) -> Unit>()
 
@@ -128,7 +142,9 @@ class AndroidBleTransport(context: Context) : Transport {
             throw TransportException("This transport already has a link. Disconnect first.")
         }
 
+        val attempt = generation
         val device = findAdvertising(adapter, wanted)
+        if (generation != attempt) throw TransportException("The connection attempt was called off.")
         // Belt and braces: the scan callback already demanded this exact address.
         if (!device.address.equals(wanted, ignoreCase = true)) {
             throw TransportException("The scan returned a different device. Not connecting.")
@@ -146,6 +162,7 @@ class AndroidBleTransport(context: Context) : Transport {
         )
             ?: throw TransportException("The Bluetooth stack refused to open a connection.")
         synchronized(stateLock) { gatt = opened }
+        opening = ready
         try {
             withTimeout(CONNECT_TIMEOUT_MS) { ready.await() }
         } catch (e: TimeoutCancellationException) {
@@ -157,6 +174,8 @@ class AndroidBleTransport(context: Context) : Transport {
         } catch (e: Exception) {
             closeLink(notify = false)
             throw e
+        } finally {
+            opening = null
         }
         synchronized(stateLock) {
             // The link can drop between the callback that completed `ready` and this line.
@@ -183,7 +202,11 @@ class AndroidBleTransport(context: Context) : Transport {
             .setServiceUuid(ParcelUuid(UUID.fromString(Gatt.SERVICE_UUID)))
             .build()
         val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
-        scanner.startScan(listOf(filter), settings, callback)
+        try {
+            scanner.startScan(listOf(filter), settings, callback)
+        } catch (e: Exception) {
+            throw TransportException("The Bluetooth scan could not start (${e.message}).", e)
+        }
         try {
             return withTimeout(SCAN_TIMEOUT_MS) { found.await() }
         } catch (e: TimeoutCancellationException) {
@@ -202,10 +225,10 @@ class AndroidBleTransport(context: Context) : Transport {
     }
 
     /**
-     * Tear the link down from any state. `disconnect()` then `close()`: close alone can leave
-     * the peripheral's single slot occupied until the stack's supervision timeout.
+     * Tear the link down from any state. [alreadyDown] is true when the stack has just
+     * reported this link disconnected, so there is nothing left to wait for.
      */
-    private fun closeLink(notify: Boolean) {
+    private fun closeLink(notify: Boolean, alreadyDown: Boolean = false) {
         val old: BluetoothGatt?
         val wasUp: Boolean
         synchronized(stateLock) {
@@ -214,20 +237,35 @@ class AndroidBleTransport(context: Context) : Transport {
             wasUp = linkUp
             linkUp = false
             linkAddress = null
+            generation++
         }
         subscribers.clear()
-        pending.getAndSet(null)?.done?.completeExceptionally(TransportException("The link was closed."))
+        val closed = TransportException("The link was closed.")
+        pending.getAndSet(null)?.done?.completeExceptionally(closed)
+        opening?.completeExceptionally(closed)
         if (old != null) {
-            try {
-                old.disconnect()
-            } catch (_: Exception) {
-            }
-            try {
-                old.close()
-            } catch (_: Exception) {
+            if (alreadyDown) {
+                closeQuietly(old)
+            } else {
+                try {
+                    old.disconnect()
+                } catch (_: Exception) {
+                }
+                // close() once the stack says the link is down; see the class comment.
+                mainHandler.post {
+                    closing.add(old)
+                    mainHandler.postDelayed({ if (closing.remove(old)) closeQuietly(old) }, CLOSE_AFTER_MS)
+                }
             }
         }
         if (notify && wasUp) onLinkLost?.invoke()
+    }
+
+    private fun closeQuietly(link: BluetoothGatt) {
+        try {
+            link.close()
+        } catch (_: Exception) {
+        }
     }
 
     private fun characteristic(uuid: String): Pair<BluetoothGatt, BluetoothGattCharacteristic> {
@@ -243,10 +281,13 @@ class AndroidBleTransport(context: Context) : Transport {
      * started (bounded by [OP_TIMEOUT_MS]): see the class comment.
      */
     private suspend fun operation(
+        live: BluetoothGatt,
         make: (CompletableDeferred<ByteArray>) -> Pending,
         start: () -> Boolean,
     ): ByteArray = opMutex.withLock {
         withContext(NonCancellable) {
+            // The wait for the lock can outlast the link this operation was prepared for.
+            if (live !== gatt || !linkUp) throw TransportException("Not connected.")
             val slot = make(CompletableDeferred())
             pending.set(slot)
             val accepted = try {
@@ -272,7 +313,7 @@ class AndroidBleTransport(context: Context) : Transport {
 
     override suspend fun read(characteristic: String): ByteArray {
         val (live, target) = characteristic(characteristic)
-        return operation({ Pending.Read(it) }) { live.readCharacteristic(target) }
+        return operation(live, { Pending.Read(it) }) { live.readCharacteristic(target) }
     }
 
     @Suppress("DEPRECATION") // the pre-33 write API is the only one on Android 12
@@ -288,7 +329,7 @@ class AndroidBleTransport(context: Context) : Transport {
             else -> throw TransportException("Characteristic $characteristic is not writable.")
         }
         val payload = data.copyOf()
-        operation({ Pending.Write(it) }) {
+        operation(live, { Pending.Write(it) }) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 live.writeCharacteristic(target, payload, writeType) == BluetoothStatusCodes.SUCCESS
             } else {
@@ -310,7 +351,7 @@ class AndroidBleTransport(context: Context) : Transport {
                 throw TransportException("The Bluetooth stack refused to enable notifications.")
             }
             val enable = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-            operation({ Pending.Descriptor(it) }) {
+            operation(live, { Pending.Descriptor(it) }) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     live.writeDescriptor(descriptor, enable) == BluetoothStatusCodes.SUCCESS
                 } else {
@@ -335,6 +376,11 @@ class AndroidBleTransport(context: Context) : Transport {
         private fun current(source: BluetoothGatt): Boolean = source === gatt
 
         override fun onConnectionStateChange(source: BluetoothGatt, status: Int, newState: Int) {
+            if (closing.contains(source)) {
+                // A link we already let go of: close it as soon as it is really down.
+                if (newState == BluetoothProfile.STATE_DISCONNECTED && closing.remove(source)) closeQuietly(source)
+                return
+            }
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 if (!source.discoverServices()) {
                     ready.completeExceptionally(TransportException("Service discovery could not start."))
@@ -346,7 +392,7 @@ class AndroidBleTransport(context: Context) : Transport {
                 if (!ready.isCompleted) {
                     ready.completeExceptionally(error)
                 } else if (current(source)) {
-                    closeLink(notify = true)
+                    closeLink(notify = true, alreadyDown = newState == BluetoothProfile.STATE_DISCONNECTED)
                 }
             }
         }
@@ -423,9 +469,11 @@ class AndroidBleTransport(context: Context) : Transport {
     }
 
     companion object {
-        const val SCAN_TIMEOUT_MS = 8_000L
-        const val CONNECT_TIMEOUT_MS = 12_000L
+        // Scan plus connect stays under the controller's 15 s connect limit.
+        const val SCAN_TIMEOUT_MS = 6_000L
+        const val CONNECT_TIMEOUT_MS = 8_000L
         const val OP_TIMEOUT_MS = 5_000L
+        const val CLOSE_AFTER_MS = 1_500L
         private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     }
 }

@@ -1,7 +1,11 @@
 package com.blamechris.bedjetlocal.ui
 
 import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -50,12 +54,19 @@ fun PairingScreen(graph: AppGraph, now: Long, onSettings: () -> Unit) {
         granted = SCAN_PERMISSIONS.all { result[it] == true }
         denied = !granted
     }
+    // The permission may have been granted in system settings while the app was away.
+    LaunchedEffect(started) {
+        if (started && !granted) {
+            granted = SCAN_PERMISSIONS.all { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
+        }
+    }
     val rows = remember(graph) { mutableStateListOf<Candidate>() }
     var scanError by remember { mutableStateOf<String?>(null) }
+    var scanAttempt by remember { mutableStateOf(0) }
 
     // The scan runs only while the list is on screen and idle: not while inspecting, not off screen.
     val scanning = granted && started && state is PairingState.Idle
-    LaunchedEffect(scanning, graph) {
+    LaunchedEffect(scanning, graph, scanAttempt) {
         if (!scanning) return@LaunchedEffect
         scanError = null
         try {
@@ -93,8 +104,31 @@ fun PairingScreen(graph: AppGraph, now: Long, onSettings: () -> Unit) {
                     onClick = { launcher.launch(SCAN_PERMISSIONS) },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) { Text(if (denied) "Try again" else "Allow") }
+                if (denied) {
+                    // After "Don't ask again" the request above shows nothing; this always works.
+                    OutlinedButton(
+                        onClick = {
+                            try {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.fromParts("package", context.packageName, null),
+                                    ),
+                                )
+                            } catch (_: ActivityNotFoundException) {
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) { Text("Open this app's settings") }
+                }
             } else {
-                scanError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                scanError?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error)
+                    Button(
+                        onClick = { scanAttempt++ },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) { Text("Scan again") }
+                }
                 if (rows.isEmpty() && scanError == null) Text("Looking for BedJets…")
                 rows.forEach { c -> CandidateRow(c, now) { graph.pairing.inspect(c.address) } }
             }

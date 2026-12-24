@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -24,6 +25,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -45,7 +47,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.blamechris.bedjetlocal.control.BedCommand
 import com.blamechris.bedjetlocal.control.LinkState
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 enum class Screen { CONTROL, SETTINGS }
@@ -66,6 +70,10 @@ fun AppContent(graph: AppGraph, setSimulator: (Boolean) -> Unit) {
 
     ReleaseWhenOffScreen(graph)
     BackHandler(enabled = screen == Screen.SETTINGS) { screen = Screen.CONTROL }
+    val scroll = rememberScrollState()
+    // A request for confirmation, a command in flight and its result are drawn at the top.
+    // Bring them into view whenever one changes, wherever the person had scrolled to.
+    LaunchedEffect(snap.inProgress, snap.lastOutcome, screen) { scroll.scrollTo(0) }
 
     Scaffold(
         topBar = { if (graph.isSimulator) SimulatorBanner() },
@@ -76,7 +84,7 @@ fun AppContent(graph: AppGraph, setSimulator: (Boolean) -> Unit) {
                 Modifier
                     .widthIn(max = 600.dp)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scroll)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -84,7 +92,7 @@ fun AppContent(graph: AppGraph, setSimulator: (Boolean) -> Unit) {
                     screen == Screen.SETTINGS ->
                         SettingsScreen(graph, snap, now, setSimulator) { screen = Screen.CONTROL }
                     !registered -> PairingScreen(graph, now) { screen = Screen.SETTINGS }
-                    else -> ControlScreen(graph, snap, now) { screen = Screen.SETTINGS }
+                    else -> ControlScreen(graph, snap, now, scroll) { screen = Screen.SETTINGS }
                 }
             }
         }
@@ -108,8 +116,12 @@ private fun ReleaseWhenOffScreen(graph: AppGraph) {
                     // Owned by the graph's scope on purpose: it must outlive this composition.
                     graph.pendingStop = graph.scope.launch {
                         delay(graph.stopGraceMs)
-                        graph.pairing.cancel()
-                        graph.controller.stop()
+                        // Once the release has begun it runs to the end; coming back then
+                        // starts a fresh link after it (the controller waits for the old one).
+                        withContext(NonCancellable) {
+                            graph.pairing.cancel()
+                            graph.controller.stop()
+                        }
                     }
                 }
                 else -> Unit
@@ -146,7 +158,8 @@ private fun SimulatorBanner() {
             .testTag("simulator-banner"),
     ) {
         Text(
-            "SIMULATOR: no Bluetooth is used and nothing is heated.",
+            "SIMULATOR: no Bluetooth is used. Nothing here reaches a real bed, OFF included. " +
+                "A real bed carries on as it was.",
             color = Color.White,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
@@ -163,6 +176,8 @@ private fun OffBar(graph: AppGraph) {
             Modifier
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.navigationBars)
+                // Above the keyboard too: OFF is never covered.
+                .imePadding()
                 .padding(12.dp),
             contentAlignment = Alignment.Center,
         ) {

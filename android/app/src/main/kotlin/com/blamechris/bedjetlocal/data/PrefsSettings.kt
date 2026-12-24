@@ -12,10 +12,4 @@ class PrefsSettings(context: Context) : SettingsStore {
         set(value) {
             prefs.edit().apply { if (value.isNullOrBlank()) remove("daemon_address") else putString("daemon_address", value) }.apply()
         }
-
-    override var simulator: Boolean
-        get() = prefs.getBoolean("simulator", false)
-        set(value) {
-            prefs.edit().putBoolean("simulator", value).apply()
-        }
 }

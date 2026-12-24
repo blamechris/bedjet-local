@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -44,6 +45,7 @@ import com.blamechris.bedjetlocal.control.BedSnapshot
 import com.blamechris.bedjetlocal.control.Confirmations
 import com.blamechris.bedjetlocal.control.Gate
 import com.blamechris.bedjetlocal.control.LinkState
+import com.blamechris.bedjetlocal.control.OutcomeReport
 import com.blamechris.bedjetlocal.control.Preset
 import com.blamechris.bedjetlocal.device.Power
 import com.blamechris.bedjetlocal.protocol.CommandMode
@@ -51,7 +53,13 @@ import com.blamechris.bedjetlocal.protocol.StatusMode
 import kotlin.math.roundToInt
 
 /** A request that is waiting for the person to say yes, drawn inline (never as a dialog). */
-private data class Pending(val command: BedCommand, val confirm: Confirmations, val attendedKey: String?) {
+private data class Pending(
+    val command: BedCommand,
+    val confirm: Confirmations,
+    val attendedKey: String?,
+    /** The last result on screen when the question was asked. */
+    val askedAfter: OutcomeReport?,
+) {
     /** False for a timer or target change on a bed that is (or may be) already heating. */
     val startsHeat: Boolean get() = command is BedCommand.Mode || command is BedCommand.RunPreset
 }
@@ -63,19 +71,32 @@ private val BUILT_IN_PRESETS = listOf(
 )
 
 @Composable
-fun ControlScreen(graph: AppGraph, snap: BedSnapshot, now: Long, onSettings: () -> Unit) {
+fun ControlScreen(graph: AppGraph, snap: BedSnapshot, now: Long, scroll: ScrollState, onSettings: () -> Unit) {
     var pending by remember { mutableStateOf<Pending?>(null) }
     var busy by remember { mutableStateOf(false) }
     val reading = snap.reading
     val stale = snap.isStale(now)
-    val controlsEnabled = snap.inProgress == null && snap.link == LinkState.CONNECTED
+    // Everything except OFF waits for a live link and a fresh reading: a control never acts
+    // on a value the bed reported a while ago.
+    val controlsEnabled = snap.inProgress == null && snap.link == LinkState.CONNECTED && !stale
+
+    // A question is only good for the moment it was asked in. Anything that changes what the
+    // bed is doing (a command starting, OFF included, or the link going) withdraws it.
+    LaunchedEffect(snap.inProgress, snap.link, snap.lastOutcome) {
+        val asked = pending ?: return@LaunchedEffect
+        if (snap.inProgress != null || snap.link != LinkState.CONNECTED || snap.lastOutcome !== asked.askedAfter) {
+            pending = null
+        }
+    }
+    // The question is drawn at the top; bring it into view.
+    LaunchedEffect(pending) { if (pending != null) scroll.scrollTo(0) }
 
     fun fire(command: BedCommand, confirm: Confirmations = Confirmations()) {
         busy = false
         when (val gate = graph.controller.request(command, confirm)) {
             Gate.Started -> pending = null
-            Gate.NeedsHeatConfirmation -> pending = Pending(command, confirm, null)
-            is Gate.NeedsAttendedConfirmation -> pending = Pending(command, confirm, gate.what)
+            Gate.NeedsHeatConfirmation -> pending = Pending(command, confirm, null, snap.lastOutcome)
+            is Gate.NeedsAttendedConfirmation -> pending = Pending(command, confirm, gate.what, snap.lastOutcome)
             Gate.Busy -> {
                 busy = true
                 pending = null
@@ -98,7 +119,8 @@ fun ControlScreen(graph: AppGraph, snap: BedSnapshot, now: Long, onSettings: () 
         if (p.attendedKey == null) {
             ConfirmCard(
                 tag = "heat-confirm",
-                text = if (p.startsHeat) HEAT_CONFIRM_TEXT else HEAT_CHANGE_CONFIRM_TEXT,
+                text = "${describeCommand(p.command)}\n\n" +
+                    if (p.startsHeat) HEAT_CONFIRM_TEXT else HEAT_CHANGE_CONFIRM_TEXT,
                 yes = if (p.startsHeat) "Start heat" else "Yes, send it",
                 onYes = { fire(p.command, p.confirm.copy(heat = true)) },
                 onCancel = { pending = null },
@@ -106,7 +128,7 @@ fun ControlScreen(graph: AppGraph, snap: BedSnapshot, now: Long, onSettings: () 
         } else {
             ConfirmCard(
                 tag = "attended-confirm",
-                text = attendedConfirmTextFor(p.attendedKey),
+                text = "${describeCommand(p.command)}\n\n${attendedConfirmTextFor(p.attendedKey)}",
                 yes = "I am at the bed, send it",
                 onYes = { fire(p.command, p.confirm.copy(attended = true)) },
                 onCancel = { pending = null },
@@ -117,13 +139,13 @@ fun ControlScreen(graph: AppGraph, snap: BedSnapshot, now: Long, onSettings: () 
     // Mode. The highlighted button is the bed's own reported mode, never the last tap.
     Text("Mode", style = MaterialTheme.typography.titleMedium)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        ModeButton("Cool", "mode-cool", reading?.mode == StatusMode.COOL, controlsEnabled, Modifier.weight(1f)) {
+        ModeButton("Cool", "mode-cool", !stale && reading?.mode == StatusMode.COOL, controlsEnabled, Modifier.weight(1f)) {
             fire(BedCommand.Mode(CommandMode.COOL))
         }
-        ModeButton("Heat", "mode-heat", reading?.mode == StatusMode.HEAT, controlsEnabled, Modifier.weight(1f)) {
+        ModeButton("Heat", "mode-heat", !stale && reading?.mode == StatusMode.HEAT, controlsEnabled, Modifier.weight(1f)) {
             fire(BedCommand.Mode(CommandMode.HEAT))
         }
-        ModeButton("Dry", "mode-dry", reading?.mode == StatusMode.DRY, controlsEnabled, Modifier.weight(1f)) {
+        ModeButton("Dry", "mode-dry", !stale && reading?.mode == StatusMode.DRY, controlsEnabled, Modifier.weight(1f)) {
             fire(BedCommand.Mode(CommandMode.DRY))
         }
     }
@@ -166,8 +188,7 @@ fun ControlScreen(graph: AppGraph, snap: BedSnapshot, now: Long, onSettings: () 
             enabled = controlsEnabled,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
-            val mode = if (preset.mode == CommandMode.HEAT) "heat" else "cool"
-            Text("${preset.name}: $mode, ${fmtTempF(preset.targetC ?: 0.0)} °F, fan ${preset.fanPercent}%")
+            Text(describePreset(preset))
         }
     }
 
@@ -185,6 +206,7 @@ fun LinkBanner(graph: AppGraph, snap: BedSnapshot) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(text)
             if (snap.link == LinkState.UNREACHABLE) {
+                snap.linkDetail?.let { Text("What the phone's Bluetooth said: $it", fontSize = 13.sp) }
                 val address = graph.settings.daemonAddress?.takeIf { isValidDaemonAddress(it) }
                 if (address != null) {
                     OutlinedButton(
@@ -257,9 +279,10 @@ fun CommandFeedback(snap: BedSnapshot, now: Long) {
         OutcomeKind.CONFIRMED -> Color(0xFF1B4332) to Color(0xFFD8F3DC)
         OutcomeKind.ALREADY_SO -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
         OutcomeKind.REFUSED -> Color(0xFF4A3B12) to Color(0xFFFFE9A8)
+        OutcomeKind.PARTIAL -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
         OutcomeKind.UNVERIFIED -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
     }
-    val strong = view.kind == OutcomeKind.UNVERIFIED
+    val strong = view.kind == OutcomeKind.UNVERIFIED || view.kind == OutcomeKind.PARTIAL
     Card(
         Modifier.fillMaxWidth().testTag("outcome-card"),
         colors = CardDefaults.cardColors(containerColor = container, contentColor = content),

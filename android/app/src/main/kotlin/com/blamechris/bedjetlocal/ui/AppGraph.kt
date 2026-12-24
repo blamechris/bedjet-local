@@ -14,13 +14,9 @@ import kotlinx.coroutines.flow.StateFlow
 /** Small app settings that are not safety state. */
 interface SettingsStore {
     var daemonAddress: String?
-    var simulator: Boolean
 }
 
-class InMemorySettings(
-    override var daemonAddress: String? = null,
-    override var simulator: Boolean = false,
-) : SettingsStore
+class InMemorySettings(override var daemonAddress: String? = null) : SettingsStore
 
 /**
  * Everything the screens need, wired once. The controller and the pairing inspector share the

@@ -21,12 +21,14 @@ class PrefsOwnershipStore(context: Context) : OwnershipStore {
     override fun register(address: String) {
         val normalised = address.uppercase()
         require(BluetoothAdapter.checkBluetoothAddress(normalised)) { "not a Bluetooth address" }
-        prefs.edit().putString(KEY_ADDRESS, normalised).apply()
+        // A newly registered unit has proved nothing yet, whatever an earlier one did.
+        prefs.edit().putString(KEY_ADDRESS, normalised).remove(KEY_ATTENDED).commit()
     }
 
     override fun forget() {
         // Attended confirmations describe a particular unit, so they go with it.
-        prefs.edit().remove(KEY_ADDRESS).remove(KEY_ATTENDED).apply()
+        // commit(), not apply(): "forgotten" must be on disk before anything else happens.
+        prefs.edit().remove(KEY_ADDRESS).remove(KEY_ATTENDED).commit()
     }
 
     internal companion object {

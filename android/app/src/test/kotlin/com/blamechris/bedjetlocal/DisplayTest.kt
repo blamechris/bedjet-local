@@ -34,11 +34,19 @@ class DisplayTest {
             CommandOutcome.Confirmed("x", "01 02", s),
             CommandOutcome.AlreadySo("x"),
             CommandOutcome.Refused("x", "why"),
+            CommandOutcome.Partial("x", "01 03", "Stopped at 'target': out of range."),
             CommandOutcome.Unverified("x", "01 02", "detail."),
         ).map { outcomeView(it).kind }
         assertEquals(OutcomeKind.entries.toList(), kinds)
         assertTrue(outcomeView(CommandOutcome.Unverified("x", "", "d.")).headline.startsWith("NOT CONFIRMED. d."))
-        assertTrue(outcomeView(CommandOutcome.Refused("x", "why")).headline.startsWith("Nothing was sent: why"))
+        assertEquals("Nothing was sent. why", outcomeView(CommandOutcome.Refused("x", "why")).headline)
+        val said = "Not connected to the bed. Nothing was sent."
+        assertEquals("a reason that says so is not prefixed again", said, outcomeView(CommandOutcome.Refused("x", said)).headline)
+        // A preset that changed the bed and then stopped is never worded as nothing sent.
+        val partial = outcomeView(CommandOutcome.Partial("preset Warm up", "01 03", "Stopped at 'target': out of range.")).headline
+        assertTrue(partial.startsWith("PARTLY DONE"))
+        assertFalse(partial.contains("Nothing was sent"))
+        assertTrue(partial.contains("01 03"))
     }
 
     @Test
@@ -82,6 +90,9 @@ class DisplayTest {
         listOf(
             "", "192.168.1.20", "192.168.1.20:0", "192.168.1.20:65536", "256.1.1.1:80", "host.local:80",
             "http://192.168.1.20:80", "192.168.1.20:80/x", "user@192.168.1.20:80", " 192.168.1.20:80", "1.2.3:80",
+            "8.8.8.8:80", "172.32.0.1:80", "192.169.1.1:80",
         ).forEach { assertFalse(it, isValidDaemonAddress(it)) }
+        assertTrue(isValidDaemonAddress("172.16.4.2:8080"))
+        assertTrue(isValidDaemonAddress("100.101.102.103:8080"))
     }
 }

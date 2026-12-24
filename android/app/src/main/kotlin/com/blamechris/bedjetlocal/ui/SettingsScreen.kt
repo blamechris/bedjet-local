@@ -94,7 +94,11 @@ fun SettingsScreen(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF4A3B12), contentColor = Color(0xFFFFE9A8)),
             ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Forget this BedJet? The app will disconnect and you will need to choose a BedJet again. The bed itself is not changed.")
+                    Text(
+                        "Forget this BedJet? The app will disconnect and you will need to choose a BedJet again. " +
+                            "The bed itself is not changed: if it is running, press OFF first. " +
+                            "Once it is forgotten this app cannot switch it off.",
+                    )
                     Button(
                         onClick = {
                             confirmForget = false
@@ -118,4 +122,5 @@ fun SettingsScreen(
     Text("Unplugging the BedJet at the wall always works.")
     Text("The BedJet accepts one Bluetooth connection at a time: the BedJet app, the Mac daemon and this app take turns.")
     Text("Turbo and extended heat are locked. This app cannot send them.")
+    Text("OFF is on every screen once a BedJet is chosen. Before that, nothing can be sent at all.")
 }

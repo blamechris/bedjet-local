@@ -35,19 +35,28 @@ class BedJetApp : Application(), AppHost {
     override fun onCreate() {
         super.onCreate()
         settings = PrefsSettings(this)
-        _graph = MutableStateFlow(buildGraph(settings.simulator))
+        // Always the real bed at launch. The simulator is a rehearsal for this run of the
+        // app only: an app that reopened in it would show an OFF that reaches nothing.
+        _graph = MutableStateFlow(buildGraph(simulator = false))
     }
 
+    private var switching = false
+
     override fun setSimulator(on: Boolean) {
-        val old = _graph.value
-        if (old.isSimulator == on) return
+        if (switching || _graph.value.isSimulator == on) return
+        switching = true
         scope.launch {
-            // Release everything the old graph holds before the new one exists.
-            old.pairing.cancel()
-            old.controller.stop()
-            old.transport.disconnect()
-            settings.simulator = on
-            _graph.value = buildGraph(on)
+            try {
+                val old = _graph.value
+                // Release everything the old graph holds before the new one exists.
+                old.pendingStop?.cancel()
+                old.pairing.cancel()
+                old.controller.stop()
+                old.transport.disconnect()
+                _graph.value = buildGraph(on)
+            } finally {
+                switching = false
+            }
         }
     }
 
