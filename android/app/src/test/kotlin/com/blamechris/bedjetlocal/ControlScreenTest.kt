@@ -11,6 +11,7 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -274,6 +275,7 @@ class ControlScreenTest {
         show(rig)
         assertTrue(tag("status-card").texts().contains("Running: Cool"))
         tag("stale-badge").assertDoesNotExist()
+        tag("mode-cool").assertIsSelected() // so the check after the drop is not vacuous
 
         rig.bed.busy = true // reconnecting keeps failing
         rig.bed.dropLink()
@@ -328,6 +330,8 @@ class ControlScreenTest {
         assertTrue(rig.writes.isEmpty())
         val outcome = tag("outcome-card").texts()
         assertFalse(outcome, outcome.contains("Confirmed by the bed"))
+        // Says plainly that OFF did not go out, so a tap that did nothing at all fails here.
+        assertTrue(outcome, outcome.contains("NOT sent"))
         tag("stale-badge").assertExists()
     }
 

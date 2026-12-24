@@ -118,6 +118,7 @@ class PairingSettingsScreenTest {
         rule.onNodeWithText("Forget this BedJet").tap()
         rule.onNodeWithText("Forget it").tap()
         settle(rig, 3_000)
+        rule.onNodeWithText("Choose your BedJet").assertExists()
         rule.onAllNodes(hasText("Running: Cool", substring = true)).assertCountEquals(0)
         rule.onAllNodes(hasText("Target:", substring = true)).assertCountEquals(0)
     }
