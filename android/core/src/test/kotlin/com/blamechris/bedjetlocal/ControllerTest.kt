@@ -560,7 +560,7 @@ class ControllerTest {
 
         val outcome = rig.outcome()
         assertTrue("got $outcome", outcome is CommandOutcome.Confirmed && outcome.description == "off")
-        assertTrue("confirmed within the fan's 10 s window", testScheduler.currentTime < 6_000)
+        assertTrue("confirmed within the fan's 10 s window", testScheduler.currentTime < 8_000)
         assertEquals(StatusMode.STANDBY, rig.bed.mode)
     }
 
@@ -606,7 +606,7 @@ class ControllerTest {
         leaving.join()
         advanceTimeBy(10_000)
         assertEquals(LinkState.CONNECTED, rig.now.link)
-        assertEquals("one reconnect, no second loop backing off and retrying", 2, rig.bed.connectCount)
+        assertEquals("one reconnect, no second loop backing off and retrying", 2, rig.bed.connectAttempts)
     }
 
     // ── other #60 follow-ups ──────────────────────────────────────────────────────────
@@ -650,5 +650,45 @@ class ControllerTest {
         controller.onForgotten = { told++ }
         controller.forgetDevice()
         assertEquals(1, told)
+    }
+
+    @Test
+    fun `a heat preset's target step carries the heat confirmation`() = runTest {
+        val rig = rig().connected()
+        val gate = rig.controller.request(
+            BedCommand.RunPreset(Preset("Warm", CommandMode.HEAT, targetC = 32.0, fanPercent = 40)),
+            Confirmations(heat = true),
+        )
+        assertEquals(Gate.Started, gate)
+        val outcome = rig.outcome()
+        assertTrue("got $outcome", outcome is CommandOutcome.Confirmed)
+        assertEquals(listOf("01 03", "03 40", "07 07"), rig.sent)
+    }
+
+    @Test
+    fun `an OFF whose own write is cut off by a dropped link is sent again on the reopened link`() = runTest {
+        val rig = rig(running = StatusMode.HEAT).connected()
+        rig.bed.writeDelayMs = 1_000
+        rig.controller.request(BedCommand.Off)
+        advanceTimeBy(500)
+        rig.bed.writeDelayMs = FakeBedJet.GATT_DELAY_MS
+        rig.bed.dropLink() // the link dies under OFF's write
+        val outcome = rig.outcome()
+        assertTrue("got $outcome", outcome is CommandOutcome.Confirmed && outcome.description == "off")
+        assertEquals(listOf("01 01"), rig.sent)
+        assertEquals(2, rig.bed.connectCount)
+        assertEquals(StatusMode.STANDBY, rig.bed.mode)
+    }
+
+    @Test
+    fun `an OFF sent but cut off, with no link to retry on, stays unverified, never 'NOT sent'`() = runTest {
+        val rig = rig(running = StatusMode.HEAT).connected()
+        rig.bed.writeDelayMs = 1_000
+        rig.controller.request(BedCommand.Off)
+        advanceTimeBy(500)
+        rig.bed.busy = true // the reconnect never succeeds
+        rig.bed.dropLink()
+        val outcome = rig.outcome()
+        assertTrue("got $outcome", outcome is CommandOutcome.Unverified && outcome.description == "off")
     }
 }

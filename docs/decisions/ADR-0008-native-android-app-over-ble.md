@@ -121,11 +121,17 @@ cost is known and accepted for the first version.
 
    **OFF does not queue behind another command** (#60). It waits only for a write that is
    already being handed to the radio, and goes out as soon as that write's GATT operation
-   completes, without waiting for that command's confirmation window. Behind a wedged write
-   it waits at most the commander's 8 s write backstop (the Android transport gives up on an
-   operation after 5 s and drops the link; OFF is then sent on the reopened link). A command
-   that has not yet written when OFF takes the write slot can no longer write at all, so
-   nothing reaches the bed after OFF from a command OFF interrupted. ❓ `01 01` sent to a unit already in standby has never
+   completes, without waiting for that command's confirmation window. On Android a GATT
+   operation cannot be cancelled once started and each is bounded at 5 s, so behind a wedged
+   write OFF can wait about 10 s (a status read queued ahead of the write, then the write).
+   An operation that times out drops the link, and OFF is then sent on the reopened link,
+   as is an OFF whose own write was cut off by a dropped link. A command asked for before
+   OFF can no longer write once OFF has taken the write slot, so nothing reaches the bed
+   after OFF from a command OFF interrupted.
+
+   After any write the bed has not confirmed, however long ago, OFF writes `01 01` and is
+   confirmed only by a reading taken at least 2 s after its own write: a standby packet
+   already on its way may predate the earlier write taking effect. ❓ `01 01` sent to a unit already in standby has never
    been observed here; upstream describes it as "off", not a toggle.
 6. **Stale is not off.** A reading older than 10 s is shown as stale with its age, and a lost
    link keeps the last reading, marked as such. Link and power are shown separately.

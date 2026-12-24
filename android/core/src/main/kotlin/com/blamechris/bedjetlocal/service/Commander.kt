@@ -80,11 +80,15 @@ sealed interface CommandOutcome {
  * skipped as "already off" on a reading that may predate that write).
  */
 class WriteGate {
-    /** Held for exactly one write's hand-over to the radio, never for a confirmation wait. */
+    /**
+     * Held for one write's hand-over to the radio, and by OFF while it decides whether to
+     * send (at most [Commander.OFF_BASELINE_WAIT_MS]). Never held for a confirmation wait.
+     */
     internal val lock = Mutex()
 
     private val fields = Any()
     private var writes = 0L
+    private var offs = 0L
     private var unconfirmedAtMs: Long? = null
     private var unconfirmedWrite = 0L
 
@@ -107,7 +111,18 @@ class WriteGate {
         if (unconfirmedWrite == id) unconfirmedAtMs = null
     }
 
+    /**
+     * When the last write the bed has not confirmed was handed over, or null. Set before the
+     * write is attempted, so a write that failed before any byte left still counts: that is
+     * the conservative side.
+     */
     internal fun unconfirmedSince(): Long? = synchronized(fields) { unconfirmedAtMs }
+
+    /** How many times OFF has taken the gate, whether it then wrote or not. */
+    internal fun offCount(): Long = synchronized(fields) { offs }
+
+    /** OFF has taken the gate. Every command asked for before this can no longer write. */
+    internal fun offTaken() = synchronized(fields) { offs++ }
 }
 
 /**
@@ -153,6 +168,9 @@ class Commander(
         retired.value = true
     }
 
+    /** Whether [retire] has been called: the link session this commander served has ended. */
+    val isRetired: Boolean get() = retired.value
+
     /**
      * Until a write settles, a reading may still show the state from before that write, so it
      * cannot prove "already so" and cannot bound the next command.
@@ -182,7 +200,7 @@ class Commander(
 
     /** A write that reached the radio, or the outcome of one that may not have. */
     private sealed interface Handover {
-        class Sent(val id: Long, val sentHex: String, val seqAtWrite: Long) : Handover
+        class Sent(val id: Long, val sentHex: String, val seqAtWrite: Long, val atMs: Long) : Handover
 
         class Failed(val outcome: CommandOutcome) : Handover
     }
@@ -195,7 +213,8 @@ class Commander(
         val seqAtWrite = readings.value?.seq ?: 0L
         // Marked before the write and cleared only by a confirmation, so an interrupted
         // command leaves it set.
-        val id = gate.begin(nowMs())
+        val atMs = nowMs()
+        val id = gate.begin(atMs)
         try {
             // Not cancellable: once the bytes are handed over, we must know whether the hand-over
             // completed, so that a cancelled command is never mistaken for an unsent one.
@@ -225,20 +244,30 @@ class Commander(
                 ),
             )
         }
-        return Handover.Sent(id, sentHex, seqAtWrite)
+        return Handover.Sent(id, sentHex, seqAtWrite, atMs)
     }
 
-    /** Wait, outside the gate, for the bed's own status to show what [sent] asked for. */
+    /**
+     * Wait, outside the gate, for the bed's own status to show what [sent] asked for.
+     *
+     * @param quietAfterWrite only a reading taken [POST_WRITE_QUIET_MS] after the write counts.
+     *   OFF sent behind an unconfirmed write uses it: a standby packet already on its way may
+     *   predate that earlier write taking effect, and must not confirm OFF.
+     */
     private suspend fun confirm(
         description: String,
         sent: Handover,
         satisfied: (BedJetState) -> Boolean,
+        quietAfterWrite: Boolean = false,
     ): CommandOutcome {
         if (sent is Handover.Failed) return sent.outcome
         sent as Handover.Sent
+        val notBefore = if (quietAfterWrite) sent.atMs + POST_WRITE_QUIET_MS else Long.MIN_VALUE
         val after = withTimeoutOrNull(settleTimeoutMs) {
             merge(
-                readings.filterNotNull().filter { it.seq > sent.seqAtWrite && satisfied(it.state) },
+                readings.filterNotNull().filter {
+                    it.seq > sent.seqAtWrite && it.atMs >= notBefore && satisfied(it.state)
+                },
                 retired.filter { it }.map { null },
             ).first()
         }
@@ -265,7 +294,19 @@ class Commander(
         description: String,
         satisfied: (BedJetState) -> Boolean,
         build: (BedJetState) -> ByteArray,
-    ): CommandOutcome = commandMutex.withLock {
+    ): CommandOutcome {
+        // Taken before queueing for the command lock: an OFF at any point after this request
+        // means it must not write, however long it waited.
+        val offsBefore = gate.offCount()
+        return commandMutex.withLock { sendVerifiedLocked(description, offsBefore, satisfied, build) }
+    }
+
+    private suspend fun sendVerifiedLocked(
+        description: String,
+        offsBefore: Long,
+        satisfied: (BedJetState) -> Boolean,
+        build: (BedJetState) -> ByteArray,
+    ): CommandOutcome {
         linkProblem()?.let { return CommandOutcome.Refused(description, it) }
         // Any write after this point (an OFF, above all) makes the baseline below out of date.
         val writesBefore = gate.writeCount()
@@ -284,6 +325,12 @@ class Commander(
             return CommandOutcome.Refused(description, e.message ?: "refused")
         }
         val sent = gate.lock.withLock {
+            if (gate.offCount() != offsBefore) {
+                return CommandOutcome.Refused(
+                    description,
+                    "OFF was pressed after this was asked for. Nothing was sent.",
+                )
+            }
             if (gate.writeCount() != writesBefore) {
                 return CommandOutcome.Refused(
                     description,
@@ -296,7 +343,7 @@ class Commander(
             }
             handOver(description, payload)
         }
-        confirm(description, sent, satisfied)
+        return confirm(description, sent, satisfied)
     }
 
     private class RefusedException(message: String) : Exception(message)
@@ -331,16 +378,21 @@ class Commander(
      * It does not wait for another command to finish, only for the [WriteGate]: at most one
      * write's hand-over to the radio (bounded by [WRITE_TIMEOUT_MS]). With the gate held, it
      * decides whether to send, so no command can write between that decision and OFF's own
-     * write. Right after a write the bed has not confirmed, it always writes.
+     * write, and no command asked for before this OFF can write afterwards. After any write
+     * the bed has not confirmed, however long ago, it always writes (B1).
      */
     suspend fun sendOff(): CommandOutcome {
         val description = "off"
         val satisfied: (BedJetState) -> Boolean = { it.mode == StatusMode.STANDBY }
+        var behindUnconfirmed = false
         val sent = gate.lock.withLock {
+            gate.offTaken()
             linkProblem()?.let { return CommandOutcome.Refused(description, it) }
-            // Right after a write the bed has not confirmed, a "standby" reading may predate
-            // that write (heat sent, status not yet showing it). Do not look; send.
-            val baseline = if (unsettledSince() != null) {
+            // After a write the bed has not confirmed, a "standby" reading may predate that
+            // write (heat sent, status not yet showing it). Do not look; send. No time limit:
+            // only a confirmation clears the mark.
+            behindUnconfirmed = gate.unconfirmedSince() != null
+            val baseline = if (behindUnconfirmed) {
                 null
             } else {
                 freshBaseline(OFF_BASELINE_WAIT_MS, OFF_BASELINE_MAX_AGE_MS)
@@ -351,7 +403,7 @@ class Commander(
             }
             handOver(description, Encode.turnOff())
         }
-        return confirm(description, sent, satisfied)
+        return confirm(description, sent, satisfied, quietAfterWrite = behindUnconfirmed)
     }
 
     /** `01 <mode>`. Only [UNLOCKED_MODES] can be sent; turbo and extended heat are refused here. */
@@ -485,7 +537,10 @@ class Commander(
 
         /**
          * Longer than any transport's own operation timeout; a backstop, not the first line.
-         * Also the longest OFF waits for a write already being handed over (ADR-0008).
+         * It bounds how long OFF waits for a write already being handed over only for a
+         * transport whose write can be cancelled. The Android transport's operations are not
+         * cancellable once started and queue behind one another (5 s each at most), so there
+         * OFF can wait about 10 s: a status read ahead of the write, then the write (ADR-0008).
          */
         const val WRITE_TIMEOUT_MS = 8_000L
 
@@ -498,7 +553,10 @@ class Commander(
          */
         const val TIMER_AMBIGUOUS_S = 60
 
-        /** How long an unconfirmed write keeps later readings from counting as "already so". */
+        /**
+         * How long an unconfirmed write keeps later readings from counting as a baseline for a
+         * command other than OFF. OFF itself never skips a write after one (B1).
+         */
         const val UNSETTLED_MS = 30_000L
 
         /** After an unconfirmed write, a baseline must be at least this much newer than it. */

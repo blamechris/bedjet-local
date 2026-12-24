@@ -211,7 +211,8 @@ class BedJetController(
         if (commandIsOff) commandJob?.join() else commandJob?.cancelAndJoin()
         if (foreground) return // the app came back while OFF was finishing
         releaseLink()
-        _snapshot.update { it.copy(inProgress = null) }
+        // An OFF pressed during the release owns the progress line now.
+        if (commandJob?.isActive != true) _snapshot.update { it.copy(inProgress = null) }
     }
 
     private suspend fun releaseLink() {
@@ -476,7 +477,10 @@ class BedJetController(
      * Send OFF on the live session to the registered unit, waiting up to [OFF_CONNECT_WAIT_MS]
      * for one. A refusal from the commander's OFF always means the link was unusable at the
      * moment of sending, and nothing was sent (a write in flight ahead of OFF can time out and
-     * end the link), so OFF tries again on the next session until the time is up.
+     * end the link), so OFF tries again on the next session until the time is up. So does an
+     * OFF that was sent but went unconfirmed because the link ended under it: OFF is safe to
+     * repeat. If time runs out after such a send, the answer stays "unverified", never "NOT
+     * sent".
      *
      * Only the waits for a session are timed out, never the send itself: a send cut short
      * after its write could otherwise be reported as "NOT sent".
@@ -484,6 +488,7 @@ class BedJetController(
     private suspend fun sendOffOverLink(): CommandOutcome {
         val deadline = nowMs() + OFF_CONNECT_WAIT_MS
         var tried: Session? = null
+        var sentUnconfirmed: CommandOutcome? = null
         while (true) {
             val registered = ownership.registeredAddress()
                 ?: return CommandOutcome.Refused("off", "No BedJet is paired with this app. Nothing was sent.")
@@ -497,13 +502,18 @@ class BedJetController(
                     }
                 }
             }
-                ?: return CommandOutcome.Refused(
+                ?: return sentUnconfirmed ?: CommandOutcome.Refused(
                     "off",
                     "Could not reach the bed, so OFF was NOT sent. If it is running, use the BedJet " +
                         "app or unplug it at the wall.",
                 )
             val outcome = live.commander.sendOff()
-            if (outcome !is CommandOutcome.Refused) return outcome
+            val linkEnded = live.commander.isRetired || !transport.isConnected
+            when {
+                outcome is CommandOutcome.Refused -> Unit
+                outcome is CommandOutcome.Unverified && linkEnded -> sentUnconfirmed = outcome
+                else -> return outcome
+            }
             tried = live
             ensureLink()
         }
@@ -516,6 +526,9 @@ class BedJetController(
     private fun ownedSession(): Session? {
         val live = session.value ?: return null
         if (live.address.equals(ownership.registeredAddress(), ignoreCase = true)) return live
+        // The registration changed under the session: its reading is another unit's.
+        readingFrom = null
+        _snapshot.update { it.copy(reading = null, readingAtMs = null) }
         linkJob?.cancel()
         // Off screen nothing may hold the slot on its own. An OFF that needs a link opens one
         // through ensureLink() and gives it back when it is done.

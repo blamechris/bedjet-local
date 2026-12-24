@@ -317,7 +317,7 @@ class CommanderTest {
 
         val offOutcome = expect<CommandOutcome.Confirmed>(off.await())
         assertEquals("off", offOutcome.description)
-        assertTrue("OFF was confirmed well inside the fan's window", testScheduler.currentTime < 5_000)
+        assertTrue("OFF was confirmed well inside the fan's window", testScheduler.currentTime < 6_000)
         expect<CommandOutcome.Unverified>(fan.await())
         assertEquals(StatusMode.STANDBY, rig.bed.mode)
     }
@@ -368,7 +368,7 @@ class CommanderTest {
         rig.bed.silent = false // status resumes, and the heat command now gets its baseline
         expect<CommandOutcome.Confirmed>(off.await())
         val refused = expect<CommandOutcome.Refused>(heat.await())
-        assertTrue(refused.reason, refused.reason.contains("Another command reached the bed"))
+        assertTrue(refused.reason, refused.reason.contains("OFF was pressed"))
         assertEquals("heat is never written after OFF", listOf("01 01"), rig.sent)
         assertEquals(StatusMode.STANDBY, rig.bed.mode)
     }
@@ -418,7 +418,8 @@ class CommanderTest {
         val rig = rig(StatusMode.HEAT)
         val target = expect<CommandOutcome.Refused>(rig.commander.setTemperature(30.0))
         assertTrue(target.reason, target.reason.contains("heat confirmation"))
-        expect<CommandOutcome.Refused>(rig.commander.setTimer(2, 0))
+        val timer = expect<CommandOutcome.Refused>(rig.commander.setTimer(2, 0))
+        assertTrue(timer.reason, timer.reason.contains("heat confirmation"))
         assertTrue(rig.sent.isEmpty())
         expect<CommandOutcome.Confirmed>(rig.commander.setTemperature(30.0, heatConfirmed = true))
         expect<CommandOutcome.Confirmed>(rig.commander.setTimer(2, 0, heatConfirmed = true))
@@ -467,7 +468,7 @@ class CommanderTest {
     // ── the settle windows ─────────────────────────────────────────────────────────────
 
     @Test
-    fun `inside the 2 s quiet window a command waits for a later reading, and after 30 s it does not`() = runTest {
+    fun `inside the 2 s quiet window a command waits for a later reading`() = runTest {
         val rig = rig(StatusMode.COOL) // fan 50%
         val commander = rig.commander
         rig.bed.failWrites = "GATT error 133" // ends at once, unverified: it may have reached the bed
@@ -479,11 +480,6 @@ class CommanderTest {
         // only said on a reading taken at least 2 s after the write.
         expect<CommandOutcome.AlreadySo>(commander.setFanPercent(50))
         assertTrue(testScheduler.currentTime >= writtenAt + Commander.POST_WRITE_QUIET_MS)
-
-        advanceTimeBy(Commander.UNSETTLED_MS)
-        val asked = testScheduler.currentTime
-        expect<CommandOutcome.AlreadySo>(commander.setFanPercent(50))
-        assertEquals("past 30 s the latest fresh reading counts at once", asked, testScheduler.currentTime)
     }
 
     @Test
@@ -495,5 +491,77 @@ class CommanderTest {
         // The failed heat write may still have reached the bed.
         expect<CommandOutcome.Confirmed>(rig.commander.sendOff())
         assertEquals(listOf("01 01"), rig.sent)
+    }
+
+    @Test
+    fun `turbo counts as heating for the timer`() = runTest {
+        val rig = rig(StatusMode.TURBO) // 10 minute session, 10 minute maximum
+        val timer = expect<CommandOutcome.Refused>(rig.commander.setTimer(0, 5))
+        assertTrue(timer.reason, timer.reason.contains("heat confirmation"))
+        assertTrue(rig.sent.isEmpty())
+    }
+
+    // ── review round 1 (#63) ──────────────────────────────────────────────────────────
+
+    @Test
+    fun `B1 does not expire - long after an unconfirmed write, OFF is still written`() = runTest {
+        val rig = rig() // standby, and fresh readings keep saying so
+        val gate = WriteGate()
+        rig.bed.ignoreCommands = true
+        expect<CommandOutcome.Unverified>(commander(rig, settleMs = 1_000, gate = gate).setMode(CommandMode.HEAT))
+        rig.bed.ignoreCommands = false
+        advanceTimeBy(Commander.UNSETTLED_MS + 5_000)
+        expect<CommandOutcome.Confirmed>(commander(rig, gate = gate).sendOff()) // a later link session
+        assertEquals(listOf("01 03", "01 01"), rig.sent)
+        // Confirmed, so the mark is cleared: the next OFF may take the reading at its word.
+        expect<CommandOutcome.AlreadySo>(commander(rig, gate = gate).sendOff())
+    }
+
+    @Test
+    fun `a command queued behind another never writes after an OFF pressed meanwhile`() = runTest {
+        val rig = rig(StatusMode.COOL)
+        rig.bed.ignoreCommands = true // the fan command holds the command lock for its 10 s window
+        val fan = async { rig.commander.setFanPercent(80) }
+        advanceTimeBy(500)
+        val heat = async { rig.commander.setMode(CommandMode.HEAT) } // queued behind the fan command
+        advanceTimeBy(500)
+        rig.bed.ignoreCommands = false
+        expect<CommandOutcome.Confirmed>(rig.commander.sendOff())
+        expect<CommandOutcome.Unverified>(fan.await())
+        val refused = expect<CommandOutcome.Refused>(heat.await())
+        assertTrue(refused.reason, refused.reason.contains("OFF was pressed"))
+        assertEquals(listOf("07 0f", "01 01"), rig.sent)
+        assertEquals(StatusMode.STANDBY, rig.bed.mode)
+    }
+
+    @Test
+    fun `an OFF that found the bed already off still stops a command asked for before it`() = runTest {
+        val rig = rig() // standby
+        rig.bed.silent = true
+        advanceTimeBy(Commander.BASELINE_MAX_AGE_MS + 1_000)
+        val heat = async { rig.commander.setMode(CommandMode.HEAT) } // waiting for a baseline
+        advanceTimeBy(100)
+        val off = async { rig.commander.sendOff() } // also waiting, holding the write gate
+        advanceTimeBy(100)
+        rig.bed.silent = false // both now see the same fresh standby reading
+        expect<CommandOutcome.AlreadySo>(off.await())
+        val refused = expect<CommandOutcome.Refused>(heat.await())
+        assertTrue(refused.reason, refused.reason.contains("OFF was pressed"))
+        assertTrue("heat never follows an OFF, even one that sent nothing", rig.sent.isEmpty())
+    }
+
+    @Test
+    fun `OFF behind an unconfirmed write is confirmed only by a reading taken 2 s after it`() = runTest {
+        val rig = rig() // standby, and fresh readings keep saying so
+        val commander = rig.commander
+        rig.bed.failWrites = "GATT error 133" // may have reached the bed: unconfirmed
+        expect<CommandOutcome.Unverified>(commander.setMode(CommandMode.HEAT))
+        rig.bed.failWrites = null
+        val pressed = testScheduler.currentTime
+        expect<CommandOutcome.Confirmed>(commander.sendOff()) // the bed reads standby throughout
+        assertTrue(
+            "a standby reading from just after OFF could predate the heat write",
+            testScheduler.currentTime - pressed >= Commander.POST_WRITE_QUIET_MS,
+        )
     }
 }

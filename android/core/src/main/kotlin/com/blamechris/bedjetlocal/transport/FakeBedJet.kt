@@ -78,6 +78,10 @@ class FakeBedJet(
     var connectCount = 0
         private set
 
+    /** Every call to [connect], including ones that failed or overlapped another. */
+    var connectAttempts = 0
+        private set
+
     private var connected = false
     private var subscriber: ((ByteArray) -> Unit)? = null
     private var ticker: Job? = null
@@ -92,6 +96,7 @@ class FakeBedJet(
     val fanPercent: Int get() = 5 + 5 * fanStep
 
     override suspend fun connect(address: String) {
+        connectAttempts++
         if (connected || connecting) throw TransportException("this transport already has a link")
         connecting = true
         try {
