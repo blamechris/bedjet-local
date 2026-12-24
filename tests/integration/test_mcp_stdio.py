@@ -611,22 +611,36 @@ async def test_an_unexpected_error_in_a_tool_call_is_unverified_for_a_command(
     assert read["device_was_written_to"] is False
 
 
+class _ChunkReader:
+    """Hands ``serve_lines`` exactly one chunk per read, so a test that means to split a
+    message across reads really does — a StreamReader may coalesce whatever was fed."""
+
+    def __init__(self, chunks: list[bytes]) -> None:
+        self._chunks = list(chunks)
+        self.reads = 0
+
+    async def read(self, n: int = -1) -> bytes:
+        self.reads += 1
+        return self._chunks.pop(0) if self._chunks else b""
+
+
 async def _frame(chunks: list[bytes], *, max_bytes: int) -> list[Any]:
     server = _mcp("http://127.0.0.1:1")
-    reader = asyncio.StreamReader()
+    reader = _ChunkReader(chunks)
     written: list[str] = []
-    task = asyncio.create_task(serve_lines(server, reader, written.append, max_bytes=max_bytes))
-    for chunk in chunks:
-        reader.feed_data(chunk)
-        await asyncio.sleep(0)
-    reader.feed_eof()
-    await task
+    await serve_lines(server, reader, written.append, max_bytes=max_bytes)
+    assert reader.reads == len(chunks) + 1  # every chunk, then EOF
     return [json.loads(line) for line in written]
 
 
 async def test_crlf_framed_messages_are_accepted() -> None:
-    messages = await _frame([b'{"jsonrpc":"2.0","id":1,"method":"ping"}\r\n'], max_bytes=1024)
-    assert messages == [{"jsonrpc": "2.0", "id": 1, "result": {}}]
+    first = b'{"jsonrpc":"2.0","id":1,"method":"ping"}\r\n'
+    second = b'{"jsonrpc":"2.0","id":2,"method":"ping"}\r\n'
+    messages = await _frame([first, second], max_bytes=1024)
+    assert messages == [
+        {"jsonrpc": "2.0", "id": 1, "result": {}},
+        {"jsonrpc": "2.0", "id": 2, "result": {}},
+    ]
 
 
 async def test_a_message_of_exactly_max_bytes_is_accepted() -> None:
@@ -648,3 +662,21 @@ async def test_an_overflow_across_many_chunks_is_reported_once_and_discarded_who
     messages = await _frame(chunks, max_bytes=64)
     assert [m.get("id") for m in messages] == [None, 5]
     assert messages[0]["error"]["code"] == -32700
+
+
+async def test_a_4xx_the_daemon_never_sends_keeps_the_conservative_reading() -> None:
+    """A 408 or 499 comes from something in front of the daemon, which may already have
+    forwarded the command."""
+
+    async def proxy_timeout(_request: web.Request) -> web.Response:
+        return web.Response(status=408, text="<html>timeout</html>", content_type="text/html")
+
+    fake, url = await _fake_daemon(proxy_timeout)
+    server = _mcp(url)
+    try:
+        body = _payload(await _call(server, "turn_off"))
+        assert body["http_status"] == 408
+        assert body["device_was_written_to"] is True
+    finally:
+        await server.close()
+        await fake.close()
