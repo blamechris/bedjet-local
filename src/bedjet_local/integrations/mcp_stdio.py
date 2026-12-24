@@ -412,6 +412,7 @@ class McpServer:
         return self._interpret(tool, reply)
 
     def _interpret(self, tool: Tool, reply: DaemonReply) -> dict[str, Any]:
+        payload: dict[str, Any]
         if reply.status is None:
             if not reply.sent:
                 payload = {
@@ -448,7 +449,7 @@ class McpServer:
 
         body = reply.body if isinstance(reply.body, dict) else {"detail": reply.body}
         kind = body.get("error")
-        payload: dict[str, Any] = {"http_status": reply.status, **body}
+        payload = {"http_status": reply.status, **body}
         modes = self._contract["failure_modes"]
         if isinstance(kind, str) and kind in modes:
             payload["device_was_written_to"] = modes[kind]["device_was_written_to"]
