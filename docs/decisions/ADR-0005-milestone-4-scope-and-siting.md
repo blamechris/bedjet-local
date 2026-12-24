@@ -1,7 +1,8 @@
 # ADR-0005 — What "Jarvis integration" means, and where the daemon lives
 
 **Date:** 2026-08-17
-**Status:** Accepted
+**Status:** Accepted. Decision 2 amended, and the contract shape settled, by
+[ADR-0006](ADR-0006-mcp-is-the-first-caller.md).
 
 ## Context
 

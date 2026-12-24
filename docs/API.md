@@ -151,13 +151,53 @@ Blind retry is reasonable for one and not the other.
 reading this page: when **not** to call, what each of the three failure modes permits, the
 lease, and the state fields that mislead a consumer who takes their names at face value. It
 is the Milestone 4 payload of [ADR-0005](decisions/ADR-0005-milestone-4-scope-and-siting.md)
-decision 1 — deliberately not an MCP server or a tool schema; whichever of those the
-eventual caller needs is generated from this document, which stays the one authoritative
-statement.
+decision 1. It stays the one authoritative statement: the MCP server below is generated from
+it rather than written beside it.
 
 The document is static per build (`contract_version` says when to re-read it), enumerables
 are derived from the same code the command path uses, and a parity test holds its route
 table to exactly the routes this server registers.
+
+---
+
+## MCP (for agents)
+
+```bash
+uv sync --extra http
+uv run bedjet mcp                     # daemon at http://127.0.0.1:8787
+```
+
+`bedjet mcp` is an MCP server over stdio for an agent's MCP client (Claude Code, Codex, Chroxy)
+to launch. It sits **in front of** a running `bedjet serve`: every tool call is one HTTP
+request to the daemon, and it never opens Bluetooth itself, so the daemon stays the only
+holder of the link. Reasoning in [ADR-0006](decisions/ADR-0006-mcp-is-the-first-caller.md).
+
+```json
+{
+  "mcpServers": {
+    "bedjet": {
+      "command": "uv",
+      "args": ["run", "--directory", "/path/to/bedjet-local", "bedjet", "mcp"]
+    }
+  }
+}
+```
+
+- **Tools** are the contract's operations, generated from it: `get_state`,
+  `get_capabilities`, `get_contract`, `turn_off`, `set_mode`, `set_temperature`, `set_fan`,
+  `yield_link`, `resume_link`. The four physical commands carry `destructiveHint`, so a
+  client that asks before destructive actions will ask before moving the heater. Each one
+  accepts `dry_run`.
+- **Instructions.** The contract's `read_first` doctrine and failure modes are handed to
+  the client at `initialize`.
+- **Results.** A tool result is the API's JSON body. A failure is `isError: true` with the
+  failure mode, `device_was_written_to`, and the contract's instruction for what that
+  outcome permits. A connection lost after a physical command was sent is reported as
+  `unverified`, because the daemon may have written to the heater.
+- **Where it will call.** `--url` (or `BEDJET_URL`) must be loopback or a tailnet address
+  (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`, `*.ts.net`). A LAN address is refused before any
+  request is made, even with a token. Off loopback a token is required, and it is read from
+  `BEDJET_TOKEN` only. Redirects are not followed.
 
 ---
 

@@ -70,8 +70,9 @@ Three documents are part of the deliverable, not commentary on it:
 3. ✅ **Stable local API**: `api/` plus HTTP+WS and MQTT adapters over the core library.
    Exposure decisions in [ADR-0004](docs/decisions/ADR-0004-exposing-the-device.md).
 4. **Jarvis integration** — scope and siting in
-   [ADR-0005](docs/decisions/ADR-0005-milestone-4-scope-and-siting.md). The in-repo part is
-   delivered; the rest waits on a caller outside this repository. ← *we are here*
+   [ADR-0005](docs/decisions/ADR-0005-milestone-4-scope-and-siting.md); the first caller is
+   MCP, per [ADR-0006](docs/decisions/ADR-0006-mcp-is-the-first-caller.md). Built; the
+   attended end-to-end run is device-gated. ← *we are here*
 
 The gate on Milestone 4 — an attended run of the reconnection path Milestone 3 added, which
 could not be exercised without the device — was discharged by
@@ -91,19 +92,21 @@ done:
   deliberately not installed (ADR-0005 decision 5). Read RL-025 and its correction (RL-028)
   before assuming a daemon can simply be launched on macOS.
 
-What is left is not buildable here: ADR-0005 decision 2 forbids writing an adapter until a
-caller exists, and the caller ADR-0005 named (no-it-all tool-calling) does not. Choosing a
-different caller, or the contract's shape (ADR-0005 "Not decided here"), is an owner
-decision, tracked in [#38](https://github.com/blamechris/bedjet-local/issues/38).
+ADR-0005 decision 2 held back any adapter until a caller existed. ADR-0006 names that caller:
+MCP clients (Claude Code, Codex, Chroxy), served by `bedjet mcp`, a stdio server generated
+from the contract that calls the running daemon over HTTP and **never opens Bluetooth
+itself**. Keep it that way: the daemon is the only holder of the link, and the MCP client
+calls only loopback or tailnet addresses (ADR-0006 decision 4). The voice path is still a
+future caller.
 
 ### When nothing unblocked is queued
 
-Since 2026-08-18 the repository has had no device-free work queued. Before inventing some,
-check the open issues: what is left is labelled `blocked: device` (needs the BedJet and a
-human present: #39, #40, #42) or `blocked: owner` (needs the owner's decision: #38). Neither can
-be advanced by an unattended session, and an unattended session must not send a command to
-the device to try. If the tracker holds nothing else, report the repository as at rest and
-stop; do not re-derive this from the handoff history.
+Before inventing work, check the open issues. Anything labelled `blocked: device` needs the
+BedJet and a human present (#39, #40, #42, #45), and anything labelled `blocked: owner`
+needs the owner's decision. Neither can be advanced by an unattended session, and an
+unattended session must not send a command to the device to try. If the tracker holds
+nothing else, report the repository as at rest and stop; do not re-derive this from the
+handoff history.
 
 ## Device facts to remember
 
