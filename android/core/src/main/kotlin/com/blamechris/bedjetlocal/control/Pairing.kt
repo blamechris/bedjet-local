@@ -73,6 +73,7 @@ class PairingInspector(
         job = scope.launch {
             _state.value = PairingState.Connecting(address)
             val reader = StatusReader(transport, scope, nowMs)
+            // Kept as one value: it is released by identity (releaseLinkLost).
             val onLost: () -> Unit = { scope.launch { failed(address, "The connection dropped.") } }
             var ended: PairingState = PairingState.Idle
             try {

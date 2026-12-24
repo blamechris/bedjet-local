@@ -166,8 +166,8 @@ class BedJetController(
 
     /**
      * Start a link loop once the previous one is completely gone. A cancelled loop still has
-     * its release to do (clear the link-lost handler, disconnect); a new loop that started
-     * before that finished would have its own handler cleared and its link closed under it.
+     * its release to do (give up its own link-lost handler, disconnect); a new loop that
+     * started before that finished would have its link closed under it by that disconnect.
      */
     private fun launchLoop(): Job {
         val previous = lastLoop
@@ -259,6 +259,8 @@ class BedJetController(
             }
             _snapshot.update { it.copy(link = LinkState.CONNECTING, linkMessage = message) }
             val lost = CompletableDeferred<Unit>()
+            // Kept as one value: it is released by identity (releaseLinkLost), so the same
+            // reference must be set and released.
             val onLost: () -> Unit = { lost.complete(Unit) }
             val reader = StatusReader(transport, scope, nowMs)
             try {
