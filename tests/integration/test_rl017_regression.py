@@ -44,6 +44,17 @@ def test_the_corrupt_fragment_is_never_believed() -> None:
     assert not packet.is_trustworthy, "it must never be believed"
 
 
+def test_a_full_length_packet_with_a_bad_checksum_still_decodes_misleadingly() -> None:
+    """The trap in its full-length form, kept: a mangled packet that declares its whole
+    length decodes to a plausible standby, and only the checksum says not to believe it."""
+    mangled = bytearray(RUNNING)
+    mangled[9] = 0x00  # mode -> standby, checksum not fixed
+    packet = decode_status(bytes(mangled))
+    assert packet.mode is StatusMode.STANDBY, "the misleading decode is the whole point"
+    assert packet.checksum_ok is False
+    assert not packet.is_trustworthy
+
+
 def test_the_corrupt_fragment_is_rejected_as_a_packet_start() -> None:
     """Defect 1: a tail fragment was decoded as though it were a whole packet."""
     assert not looks_like_packet_start(CORRUPT_TAIL)
@@ -203,5 +214,7 @@ async def test_reader_never_publishes_a_short_declared_packet() -> None:
     await reader.start()
 
     transport.emit(STATUS_UUID, bytes(short))
-
     assert published == []
+
+    transport.emit(STATUS_UUID, build_status())  # control: a whole declaration is published
+    assert len(published) == 1

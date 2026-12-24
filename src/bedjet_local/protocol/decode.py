@@ -104,6 +104,9 @@ def decode_status(data: bytes) -> StatusPacket:
                 f"checked fields at offset {field_end - 1}; nothing past it is read"
             )
         data = full[:field_end]
+        if field_end <= Offset.PACKET_TYPE:
+            # A zero payload length puts the checksum where the packet type is read.
+            packet_type = None
 
     if len(full) < MIN_STATUS_LENGTH:
         anomalies.append(f"packet too short: {len(full)} bytes (need >= {MIN_STATUS_LENGTH})")

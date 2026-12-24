@@ -114,6 +114,13 @@ def _declaring(data: bytes, total: int, *, keep_tail: bool) -> bytes:
     return bytes(out if keep_tail else out[:total])
 
 
+def _declaring_more(data: bytes, total: int) -> bytes:
+    """``data`` with its header declaring more bytes than it carries: incomplete."""
+    out = bytearray(data)
+    out[PAYLOAD_LENGTH_OFFSET] = total - HEADER_LENGTH
+    return bytes(out)
+
+
 def _decode_vectors() -> list[dict[str, Any]]:
     vectors = [
         _decode_vector(stem, "fixture", (FIXTURES / f"{stem}.bin").read_bytes())
@@ -145,6 +152,11 @@ def _decode_vectors() -> list[dict[str, Any]]:
         ("cool_declares_18_tail_sent", _declaring(cool, MIN_TRUSTED_LENGTH - 1, keep_tail=True)),
         ("cool_declares_19_tail_sent", _declaring(cool, MIN_TRUSTED_LENGTH, keep_tail=True)),
         ("cool_declares_19_only", _declaring(cool, MIN_TRUSTED_LENGTH, keep_tail=False)),
+        ("cool_declares_4_tail_sent", _declaring(cool, 4, keep_tail=True)),
+        ("cool_declares_11_only", _declaring(cool, 11, keep_tail=False)),
+        ("cool_declares_30_tail_sent", _declaring(cool, 30, keep_tail=True)),
+        ("cool_declares_31_plus_two_extra_bytes", cool + bytes([0x5A, 0xA5])),
+        ("cool_declares_40_incomplete", _declaring_more(cool, 40)),
     ]
     vectors += [_decode_vector(n, "synthetic", d) for n, d in synthetic]
     return vectors

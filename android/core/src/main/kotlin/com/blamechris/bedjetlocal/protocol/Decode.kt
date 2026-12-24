@@ -16,13 +16,13 @@ object Decode {
         val anomalies = mutableListOf<String>()
 
         val packetFormat = u8(data, Offset.PACKET_FORMAT)
-        val packetType = u8(data, Offset.PACKET_TYPE)
+        var packetType = u8(data, Offset.PACKET_TYPE)
         val declaredLength = u8(data, Offset.PAYLOAD_LENGTH)
 
         if (packetFormat != null &&
             packetFormat != PACKET_FORMAT_V3_HOME && packetFormat != PACKET_FORMAT_DEBUG
         ) {
-            anomalies += "unexpected packet format 0x%02x".format(packetFormat)
+            anomalies += "unexpected packet format 0x%02x".format(java.util.Locale.ROOT, packetFormat)
         }
         if (declaredLength != null && data.size < declaredLength + HEADER_LENGTH) {
             anomalies += "incomplete packet: header declares ${declaredLength + HEADER_LENGTH} " +
@@ -38,6 +38,8 @@ object Decode {
                     "the checked fields at offset ${fieldEnd - 1}; nothing past it is read"
             }
             data = full.copyOfRange(0, fieldEnd)
+            // A zero payload length puts the checksum where the packet type is read.
+            if (fieldEnd <= Offset.PACKET_TYPE) packetType = null
         }
         if (full.size < MIN_STATUS_LENGTH) {
             anomalies += "packet too short: ${full.size} bytes"
@@ -83,7 +85,7 @@ object Decode {
         val modeRaw = u8(data, Offset.MODE)
         val mode = modeRaw?.let(StatusMode::fromRaw)
         if (modeRaw != null && mode == null) {
-            anomalies += "status mode 0x%02x is not a verified mode".format(modeRaw)
+            anomalies += "status mode 0x%02x is not a verified mode".format(java.util.Locale.ROOT, modeRaw)
         }
 
         val fanStep = u8(data, Offset.FAN_STEP)

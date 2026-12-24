@@ -161,9 +161,10 @@ notification mis-joined to its follow-up read would not sum to zero.
 a packet whose length byte declares fewer bytes can pass it while later fields sit outside the
 checked region. Both decoders (Python and Kotlin) therefore read no field past the declared
 region, and treat a packet as trustworthy only if it declares at least 19 bytes
-(`MIN_TRUSTED_LENGTH`): enough to cover the ambient temperature at offset 17, the last field
-device state is built from. This is a decoding rule, not an observation; every packet from our
-unit declares 31.
+(`MIN_TRUSTED_LENGTH`): enough to cover every field anything acts on, the last being the
+ambient temperature at offset 17. The informational fields from offset 18 on (shutdown reason,
+sequence step and the rest) then decode as absent rather than from unchecked bytes. This is a
+decoding rule, not an observation; every packet from our unit declares 31.
 
 ### ✅ Per-mode limits — bytes 11–14 are not device limits
 

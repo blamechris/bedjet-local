@@ -296,7 +296,15 @@ def test_the_shortest_trusted_declaration_covers_every_state_field() -> None:
     assert packet.is_trustworthy
     assert packet.ambient_temp_c == 21.0
     assert packet.shutdown_reason is None, "offset 18 is this packet's checksum byte"
+    assert packet.sequence_step is None, "informational, and outside the declaration"
     assert packet.unknown_region == b""
+
+
+def test_a_zero_length_declaration_reads_no_packet_type_from_its_checksum_slot() -> None:
+    packet = decode_status(declaring(HEADER_LENGTH))
+    assert packet.checksum_ok is True
+    assert packet.packet_type is None
+    assert not packet.is_trustworthy
 
 
 def test_a_packet_declaring_its_full_length_reads_every_field() -> None:
