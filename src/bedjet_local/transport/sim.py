@@ -33,7 +33,7 @@ _BOUNDS: dict[StatusMode, tuple[int, int]] = {
     StatusMode.STANDBY: (20, 80),
     StatusMode.COOL: (38, 52),
     StatusMode.HEAT: (45, 80),
-    StatusMode.DRY: (38, 52),
+    StatusMode.DRY: (48, 62),
 }
 
 _FROM_COMMAND: dict[int, StatusMode] = {

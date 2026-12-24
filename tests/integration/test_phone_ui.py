@@ -50,7 +50,7 @@ async def test_the_page_is_served_without_a_token_and_locked_down(rig) -> None: 
     client, _ = rig
     response = await client.get("/")
     assert response.status == 200
-    assert await response.text() == PAGE
+    assert await response.text() == PAGE.replace("<!--BANNER-->", "")
     assert response.headers["Content-Security-Policy"] == CSP
     assert "frame-ancestors 'none'" in CSP and "connect-src 'self'" in CSP
     assert "unsafe-inline" not in CSP
@@ -140,7 +140,7 @@ async def test_the_simulator_keeps_the_safety_clamps(rig) -> None:  # type: igno
     too_hot = await client.post("/api/v1/command/temperature", json={"celsius": 40}, headers=AUTH)
     assert too_hot.status == 409
     turbo = await client.post("/api/v1/command/mode", json={"mode": "turbo"}, headers=AUTH)
-    assert turbo.status in (400, 409)
+    assert turbo.status == 409
     assert len(transport.writes) == sent
 
 
@@ -158,3 +158,43 @@ async def test_the_page_is_installable_as_a_web_app(rig) -> None:  # type: ignor
     assert (await client.get("/icon-999.png", headers=AUTH)).status == 404
     rebound = await client.get("/manifest.webmanifest", headers={"Host": "evil.example"})
     assert rebound.status == 403
+
+
+async def test_a_non_ascii_token_is_a_401_not_a_crash(rig) -> None:  # type: ignore[no-untyped-def]
+    client, _ = rig
+    response = await client.get("/api/v1/state", headers={"Authorization": "Bearer \u00e9\u00e9"})
+    assert response.status == 401
+
+
+async def test_dry_uses_its_own_bounds(rig) -> None:  # type: ignore[no-untyped-def]
+    client, _ = rig
+    await client.post("/api/v1/command/mode", json={"mode": "dry"}, headers=AUTH)
+    ok = await client.post("/api/v1/command/temperature", json={"celsius": 28}, headers=AUTH)
+    assert ok.status == 200
+    low = await client.post("/api/v1/command/temperature", json={"celsius": 20}, headers=AUTH)
+    assert low.status == 409
+
+
+async def test_the_simulator_banner_appears_only_when_simulating() -> None:
+    client, session, _ = await _client(ServerConfig(token=TOKEN, simulated=True))
+    try:
+        assert "SIMULATOR" in await (await client.get("/")).text()
+    finally:
+        await client.close()
+        await session.stop()
+    client, session, _ = await _client(ServerConfig(token=TOKEN))
+    try:
+        assert 'id="sim"' not in await (await client.get("/")).text()
+    finally:
+        await client.close()
+        await session.stop()
+
+
+def test_the_csp_hashes_the_script_that_is_served() -> None:
+    import base64
+    import hashlib
+
+    from bedjet_local.integrations.web_ui import _SCRIPT
+
+    digest = base64.b64encode(hashlib.sha256(_SCRIPT.encode()).digest()).decode()
+    assert f"sha256-{digest}" in CSP and _SCRIPT in PAGE

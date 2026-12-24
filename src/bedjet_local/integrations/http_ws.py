@@ -13,8 +13,8 @@ underneath were replaced.
   not a configuration mistake worth being lenient with.
 - **The token goes in a header, never a query string.** URLs end up in logs, proxies and
   browser history.
-- **Browser-shaped requests are rejected.** Any request carrying an ``Origin`` header is
-  turned away, and the ``Host`` must be one we recognise. Together those close DNS
+- **Browser-shaped requests are rejected.** Any request carrying an ``Origin`` header
+  other than this server's own (ADR-0007) is turned away, and the ``Host`` must be one we recognise. Together those close DNS
   rebinding, where a page on some other tab resolves an attacker's domain to 127.0.0.1 and
   posts to this port from inside the machine. Our own clients — Jarvis, curl, a script —
   send neither header, so the cost is nil.
@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import ipaddress
 import json
 import logging
@@ -102,6 +103,8 @@ class ServerConfig:
     port: int = 8787
     token: str | None = None
     allowed_hosts: frozenset[str] = field(default_factory=frozenset)
+    simulated: bool = False
+    """Show a SIMULATOR banner on the phone page so nobody mistakes it for a heater."""
 
     def __post_init__(self) -> None:
         if self.token is None and not self._is_loopback():
@@ -226,7 +229,9 @@ async def guard(
             token = supplied[len(prefix) :] if supplied.startswith(prefix) else ""
             # Constant-time: the comparison is against a secret, and a timing oracle on a
             # local socket is cheap to build.
-            if not secrets.compare_digest(token, config.token):
+            if not secrets.compare_digest(
+                token.encode("utf-8", "surrogateescape"), config.token.encode()
+            ):
                 return _error(
                     "unauthorized",
                     "supply the token as `Authorization: Bearer <token>`. It is not "
@@ -316,7 +321,7 @@ async def handle_contract(_request: web.Request) -> web.Response:
         "auth": (
             "When a token is configured, every route except /healthz requires "
             "`Authorization: Bearer <token>`. The token is never accepted as a query "
-            "parameter. Requests carrying an Origin header, or an unrecognised Host, "
+            "parameter. Requests carrying a foreign Origin header, or an unrecognised Host, "
             "are refused."
         ),
         "requests": (
@@ -337,7 +342,7 @@ async def handle_contract(_request: web.Request) -> web.Response:
             "200": "success, including a satisfied request that wrote nothing",
             "400": "invalid_request — malformed body; nothing was sent",
             "401": "unauthorized — token missing or wrong",
-            "403": "forbidden — Origin header present, or unrecognised Host",
+            "403": "forbidden — foreign Origin header, or unrecognised Host",
             "500": (
                 "error — unexpected failure; whether anything was written is unknown, "
                 "so treat it like unverified and never blind-retry"
@@ -509,7 +514,7 @@ def build_app(api: BedJetAPI, config: ServerConfig | None = None) -> web.Applica
 
     app.add_routes([web.route(method, path, handler) for _, method, path, handler in ROUTES])
     # The phone page is not an API operation, so it is not in ROUTES or the contract.
-    app.router.add_get("/", handle_page)
+    app.router.add_get("/", functools.partial(handle_page, simulated=app[_CONFIG_KEY].simulated))
     app.router.add_get("/manifest.webmanifest", handle_manifest)
     app.router.add_get(r"/icon-{size:192|512}.png", handle_icon)
     app.on_shutdown.append(_close_sockets)

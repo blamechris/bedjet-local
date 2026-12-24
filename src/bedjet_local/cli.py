@@ -651,6 +651,9 @@ async def cmd_serve(args: argparse.Namespace) -> int:
     know how to find.
     """
     simulate = args.simulate
+    if simulate and args.address is not None:
+        print("⛔ --simulate takes no address: it never connects to a device.")
+        return 2
     if simulate:
         print("SIMULATOR: no Bluetooth, no BedJet. Commands change an in-memory model only.\n")
     elif args.address is None:
@@ -672,6 +675,7 @@ async def cmd_serve(args: argparse.Namespace) -> int:
             port=args.port,
             token=token,
             allowed_hosts=frozenset(args.allow_host or ()),
+            simulated=simulate,
         )
     except ConfigurationRefused as exc:
         print(f"\n⛔ {exc}")
@@ -698,12 +702,13 @@ async def cmd_serve(args: argparse.Namespace) -> int:
     print(f"  auth:  {'Authorization: Bearer <token>' if token else 'none (loopback only)'}")
     print("  state: GET /api/v1/state · live: GET /api/v1/ws")
     print(f"  phone: open http://<this computer's LAN address>:{config.port}/ in a browser")
-    print(
-        "\n⚠️  This process holds the BedJet's only BLE slot. The vendor app cannot "
-        "connect while\n    it runs. To hand the device back for five minutes:\n"
-        f"      curl -X POST http://{config.host}:{config.port}/api/v1/link/yield "
-        "-d '{\"seconds\": 300}'\n"
-    )
+    if not simulate:
+        print(
+            "\n⚠️  This process holds the BedJet's only BLE slot. The vendor app cannot "
+            "connect while\n    it runs. To hand the device back for five minutes:\n"
+            f"      curl -X POST http://{config.host}:{config.port}/api/v1/link/yield "
+            "-d '{\"seconds\": 300}'\n"
+        )
     print("Ctrl-C or SIGTERM to stop.\n")
 
     async with _stop_signals() as stopping:

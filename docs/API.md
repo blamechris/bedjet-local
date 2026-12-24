@@ -135,7 +135,7 @@ heater to switch off is `ok: true, changed: false, sent: null`, a satisfied requ
 | 200 | success, including a satisfied request | — |
 | 400 | `invalid_request` | malformed body; nothing was sent |
 | 401 | `unauthorized` | token missing or wrong |
-| 403 | `forbidden` | `Origin` present, or an unrecognised `Host` |
+| 403 | `forbidden` | foreign `Origin` present, or an unrecognised `Host` |
 | 409 | `refused` | **nothing was sent.** Retrying unchanged will refuse again |
 | 502 | `unverified` | **bytes went out and the device did not visibly obey** |
 | 503 | `unavailable` | the link is down or yielded; nothing was sent |

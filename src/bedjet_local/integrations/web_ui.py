@@ -39,10 +39,11 @@ button.cool{background:#17506b}
 #msg.warn{background:#6a4a00}
 input{font:inherit;width:100%;box-sizing:border-box;padding:12px;border-radius:8px;border:1px solid #555;background:#000;color:#eee}
 small{color:#999}
+#sim{background:#a00;padding:8px;border-radius:8px;margin-bottom:12px;font-weight:700}
 """
 
 _BODY = """
-<h1>BedJet</h1>
+<h1>BedJet</h1><!--BANNER-->
 <div id="login" hidden>
   <p>Enter the access token printed when the daemon started.</p>
   <input id="tok" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
@@ -96,7 +97,7 @@ function render(s) {
 async function poll() {
   try {
     const r = await call("GET", "/api/v1/state");
-    if (r.status === 401) { $("login").hidden = false; $("big").textContent = "Locked"; return; }
+    if (r.status === 401) { $("login").hidden = false; state = null; $("big").textContent = "Locked"; $("detail").textContent = token() ? "Token rejected. Copy it again from the terminal." : ""; return; }
     $("login").hidden = true;
     if (r.status === 200) render(r.body); else say(r.body.detail || ("HTTP " + r.status), "bad");
   } catch (e) { $("big").textContent = "No connection to the daemon"; }
@@ -114,22 +115,30 @@ async function act(a) {
   if (a === "off") m = ["POST", "/api/v1/command/off", {}];
   else if (a === "cool" || a === "dry") m = ["POST", "/api/v1/command/mode", {mode: a}];
   else if (a === "heat") {
-    if (!confirm("Start HEAT? Make sure the BedJet is clear of bedding.")) return;
+    if (!confirm("Start HEAT at " + f(s.target_temp_c) + "? Make sure the BedJet is clear of bedding.")) return;
     m = ["POST", "/api/v1/command/mode", {mode: "heat"}];
   } else if (a === "tup" || a === "tdown") {
     if (s.target_temp_c == null) return say("No target reading yet", "bad");
-    m = ["POST", "/api/v1/command/temperature", {celsius: s.target_temp_c + (a === "tup" ? 0.5 : -0.5)}];
+    const t = s.target_temp_c + (a === "tup" ? 0.5 : -0.5);
+    if (s.min_target_c != null && (t < s.min_target_c || t > s.max_target_c)) return say("At the limit for this mode (" + f(s.min_target_c) + " to " + f(s.max_target_c) + ")");
+    m = ["POST", "/api/v1/command/temperature", {celsius: t}];
   } else if (a === "fup" || a === "fdown") {
     if (s.fan_percent == null) return say("No fan reading yet", "bad");
-    m = ["POST", "/api/v1/command/fan", {percent: s.fan_percent + (a === "fup" ? 5 : -5)}];
+    const p = s.fan_percent + (a === "fup" ? 5 : -5);
+    if (p < 5 || p > 100) return say("Fan is at its limit");
+    m = ["POST", "/api/v1/command/fan", {percent: p}];
   } else if (a === "yield") m = ["POST", "/api/v1/link/yield", {seconds: 300}];
   else if (a === "resume") m = ["POST", "/api/v1/link/resume", {}];
   if (!m) return;
   busy = true; document.querySelectorAll("button").forEach((x) => x.disabled = true);
-  try { report(await call(m[0], m[1], m[2])); }
+  try {
+    const r = await call(m[0], m[1], m[2]);
+    report(r);
+    if (r.status === 200 && r.body.after) render(r.body.after);
+  }
   catch (e) { say("The request failed before an answer came back. Check the state before retrying.", "warn"); }
+  await poll();
   busy = false; document.querySelectorAll("button").forEach((x) => x.disabled = false);
-  poll();
 }
 document.querySelectorAll("button[data-act]").forEach((x) => x.addEventListener("click", () => act(x.dataset.act)));
 $("save").addEventListener("click", () => { localStorage.setItem(KEY, $("tok").value.trim()); $("tok").value = ""; poll(); });
@@ -197,9 +206,10 @@ CSP = (
 )
 
 
-async def handle_page(_request: web.Request) -> web.Response:
+async def handle_page(_request: web.Request, simulated: bool = False) -> web.Response:
+    banner = '<div id="sim">SIMULATOR: nothing is heating</div>' if simulated else ""
     return web.Response(
-        text=PAGE,
+        text=PAGE.replace("<!--BANNER-->", banner),
         content_type="text/html",
         headers={
             "Content-Security-Policy": CSP,
