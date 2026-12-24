@@ -34,9 +34,13 @@ jobs:
         with:
           version: "0.14.0"
           # sha256 of uv-x86_64-unknown-linux-gnu.tar.gz, from the 0.14.0 release and
-          # re-hashed from the downloaded artifact. setup-uv v5 has no built-in checksum
-          # for this version, so without this line the binary is not verified at all.
+          # re-hashed from the downloaded artifact. setup-uv v10.4.2 bundles no checksum
+          # for this version, so this line is what verifies the binary. setup-uv checks it
+          # whichever host serves the archive (the Astral mirror by default since v7.6, or
+          # GitHub Releases as its fallback), and require-checksums makes the step fail
+          # rather than install an unverified binary if this line is ever lost.
           checksum: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
+          require-checksums: "true"
           # Only main uses the uv cache; a pull request neither restores nor saves one and
           # installs from scratch (#51). Installs are hash-checked against uv.lock either way.
           enable-cache: ${{ github.event_name == 'push' }}
@@ -55,9 +59,13 @@ jobs:
         with:
           version: "0.14.0"
           # sha256 of uv-x86_64-unknown-linux-gnu.tar.gz, from the 0.14.0 release and
-          # re-hashed from the downloaded artifact. setup-uv v5 has no built-in checksum
-          # for this version, so without this line the binary is not verified at all.
+          # re-hashed from the downloaded artifact. setup-uv v10.4.2 bundles no checksum
+          # for this version, so this line is what verifies the binary. setup-uv checks it
+          # whichever host serves the archive (the Astral mirror by default since v7.6, or
+          # GitHub Releases as its fallback), and require-checksums makes the step fail
+          # rather than install an unverified binary if this line is ever lost.
           checksum: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
+          require-checksums: "true"
           # Only main uses the uv cache; a pull request neither restores nor saves one and
           # installs from scratch (#51). Installs are hash-checked against uv.lock either way.
           enable-cache: ${{ github.event_name == 'push' }}
