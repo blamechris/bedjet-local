@@ -269,15 +269,53 @@ async def test_the_stdio_loop_answers_requests_and_survives_garbage() -> None:
 
 async def test_an_oversized_line_is_refused_and_the_loop_carries_on() -> None:
     server = _mcp("http://127.0.0.1:1")
-    reader = asyncio.StreamReader(limit=64)
+    reader = asyncio.StreamReader()
     reader.feed_data(b'{"pad":"' + b"x" * 200 + b'"}\n')
     reader.feed_data(b'{"jsonrpc":"2.0","id":8,"method":"ping"}\n')
     reader.feed_eof()
     written: list[str] = []
-    await serve_lines(server, reader, written.append)
+    await serve_lines(server, reader, written.append, max_bytes=64)
     messages = [json.loads(line) for line in written]
     assert messages[0]["error"]["code"] == -32700
-    assert messages[-1] == {"jsonrpc": "2.0", "id": 8, "result": {}}
+    assert messages[1:] == [{"jsonrpc": "2.0", "id": 8, "result": {}}]
+
+
+async def test_the_tail_of_an_oversized_message_is_never_parsed_as_a_message() -> None:
+    """An oversized message that arrives in pieces is discarded through its own newline.
+    Here its tail is itself valid JSON-RPC — answering it would execute a request the
+    client never sent as a request."""
+    server = _mcp("http://127.0.0.1:1")
+    reader = asyncio.StreamReader()
+    written: list[str] = []
+    task = asyncio.create_task(serve_lines(server, reader, written.append, max_bytes=64))
+    reader.feed_data(b"x" * 200)
+    await asyncio.sleep(0.01)
+    reader.feed_data(b'{"jsonrpc":"2.0","id":9,"method":"ping"}\n')
+    reader.feed_data(b'{"jsonrpc":"2.0","id":10,"method":"ping"}\n')
+    reader.feed_eof()
+    await task
+    messages = [json.loads(line) for line in written]
+    assert [m.get("id") for m in messages] == [None, 10]
+    assert messages[0]["error"]["code"] == -32700
+
+
+async def test_an_unexpected_error_answers_the_request_and_keeps_the_loop_alive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _mcp("http://127.0.0.1:1")
+
+    async def explode(_message: Any) -> Any:
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(server, "handle", explode)
+    reader = asyncio.StreamReader()
+    reader.feed_data(b'{"jsonrpc":"2.0","id":11,"method":"ping"}\n')
+    reader.feed_data(b'{"jsonrpc":"2.0","id":12,"method":"ping"}\n')
+    reader.feed_eof()
+    written: list[str] = []
+    await serve_lines(server, reader, written.append)
+    messages = [json.loads(line) for line in written]
+    assert [(m["id"], m["error"]["code"]) for m in messages] == [(11, -32603), (12, -32603)]
 
 
 # ── end to end, against the real HTTP adapter ───────────────────────────────────────────
@@ -487,6 +525,30 @@ async def test_a_redirect_is_not_followed() -> None:
         assert result["isError"] is True
         assert _payload(result)["http_status"] == 307
         assert seen == ["/api/v1/state"]
+    finally:
+        await server.close()
+        await fake.close()
+
+
+async def test_an_answer_that_is_not_json_is_an_error_and_unverified_for_a_command() -> None:
+    """A 200 whose body cannot be read is not a success: for a physical command the daemon
+    may have acted, so it reads as unverified. Non-UTF-8 bytes must not crash the server."""
+
+    async def garbled(_request: web.Request) -> web.Response:
+        return web.Response(body=b"\xff\xfe not json", content_type="application/json")
+
+    fake, url = await _fake_daemon(garbled)
+    server = _mcp(url)
+    try:
+        command = await _call(server, "turn_off")
+        assert command["isError"] is True
+        body = _payload(command)
+        assert body["error"] == "invalid_response"
+        assert body["device_was_written_to"] is True
+
+        read = _payload(await _call(server, "get_state"))
+        assert read["error"] == "invalid_response"
+        assert read["device_was_written_to"] is False
     finally:
         await server.close()
         await fake.close()

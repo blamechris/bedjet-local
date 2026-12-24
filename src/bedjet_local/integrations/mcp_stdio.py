@@ -43,9 +43,9 @@ from .http_ws import ROUTES
 
 log = logging.getLogger(__name__)
 
-#: Any listed version a client asks for is echoed back; the tools subset this server uses
-#: is the same in all of them. A client asking for a version not listed is answered with
-#: LATEST_PROTOCOL_VERSION, the newest one this module has been checked against.
+#: Any listed version a client asks for is echoed back: initialize, ping, tools/list and
+#: tools/call have the same shape in all of them. A client asking for a version not listed
+#: is answered with LATEST_PROTOCOL_VERSION, the one this module was written against.
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 LATEST_PROTOCOL_VERSION = "2025-06-18"
 
@@ -69,6 +69,7 @@ PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
+INTERNAL_ERROR = -32603
 
 
 class EndpointRefused(Exception):
@@ -163,6 +164,7 @@ class DaemonReply:
     body: Any
     sent: bool  # whether the request may have reached the daemon
     failure: str | None = None  # transport-level failure, when status is None
+    malformed: bool = False  # an HTTP answer arrived, but not a JSON object
 
 
 class DaemonClient:
@@ -202,22 +204,31 @@ class DaemonClient:
                 # saw. The daemon never redirects, so one is an anomaly, not a hint.
                 allow_redirects=False,
             ) as response:
-                text = await response.text()
+                raw = await response.read()
+                text = raw.decode("utf-8", errors="replace")
                 try:
-                    parsed: Any = json.loads(text) if text else None
+                    parsed: Any = json.loads(text) if text else {}
                 except json.JSONDecodeError:
-                    parsed = {"error": "invalid_response", "detail": text[:500]}
+                    parsed = None
+                if not isinstance(parsed, dict):
+                    return DaemonReply(
+                        status=response.status,
+                        body={"detail": text[:500]},
+                        sent=True,
+                        malformed=True,
+                    )
                 return DaemonReply(status=response.status, body=parsed, sent=True)
         except aiohttp.ClientConnectorError as exc:
             # The connection was never established, so the request never left this host.
             return DaemonReply(status=None, body=None, sent=False, failure=str(exc))
-        except (TimeoutError, aiohttp.ClientError) as exc:
-            # Connected, then lost: the request may have reached the daemon and the device.
-            if isinstance(exc, TimeoutError):
-                reason = "timed out"
-            else:
-                reason = str(exc) or type(exc).__name__
-            return DaemonReply(status=None, body=None, sent=True, failure=reason)
+        except Exception as exc:
+            # Anything else — a timeout, a dropped connection, a malformed answer — may
+            # have happened after the request reached the daemon, and from there the device.
+            # (CancelledError is not an Exception, so cancellation still propagates.)
+            reason = "timed out" if isinstance(exc, TimeoutError) else str(exc)
+            return DaemonReply(
+                status=None, body=None, sent=True, failure=reason or type(exc).__name__
+            )
 
 
 # ── tools, generated from the contract ──────────────────────────────────────────────────
@@ -381,7 +392,15 @@ class McpServer:
             arguments = params.get("arguments") or {}
             if not isinstance(arguments, dict):
                 return _rpc_error(request_id, INVALID_PARAMS, "arguments must be an object")
-            return _rpc_result(request_id, await self.call_tool(self._tools[name], arguments))
+            tool = self._tools[name]
+            try:
+                result = await self.call_tool(tool, arguments)
+            except Exception:
+                log.exception("bedjet mcp: %s failed unexpectedly", tool.name)
+                result = self._interpret(
+                    tool, DaemonReply(status=None, body=None, sent=True, failure="internal error")
+                )
+            return _rpc_result(request_id, result)
         return _rpc_error(request_id, METHOD_NOT_FOUND, f"method not found: {method}")
 
     def _initialize(self, params: Mapping[str, Any]) -> dict[str, Any]:
@@ -428,8 +447,9 @@ class McpServer:
                 payload = {
                     "error": "unverified",
                     "detail": (
-                        f"the request reached the daemon and then the connection failed "
-                        f"({reply.failure}), so whether the device obeyed is unknown."
+                        f"the request to the daemon failed ({reply.failure}) after it may "
+                        "already have been delivered, so whether the device obeyed is "
+                        "unknown."
                     ),
                     "device_was_written_to": True,
                     "response": self._contract["failure_modes"]["unverified"]["response"],
@@ -443,11 +463,23 @@ class McpServer:
                 }
             return self._tool_result(payload, is_error=True)
 
-        if 200 <= reply.status < 300:
-            body = reply.body if isinstance(reply.body, dict) else {"result": reply.body}
-            return self._tool_result(body, is_error=False)
+        if reply.malformed:
+            payload = {
+                "error": "invalid_response",
+                "http_status": reply.status,
+                "detail": f"the daemon's answer was not a JSON object: {reply.body['detail']!r}",
+            }
+            if tool.physical:
+                payload["device_was_written_to"] = True
+                payload["response"] = self._contract["failure_modes"]["unverified"]["response"]
+            else:
+                payload["device_was_written_to"] = False
+            return self._tool_result(payload, is_error=True)
 
-        body = reply.body if isinstance(reply.body, dict) else {"detail": reply.body}
+        if 200 <= reply.status < 300:
+            return self._tool_result(dict(reply.body), is_error=False)
+
+        body = dict(reply.body)
         kind = body.get("error")
         payload = {"http_status": reply.status, **body}
         modes = self._contract["failure_modes"]
@@ -488,37 +520,72 @@ class McpServer:
 #: this server is anywhere near it.
 MAX_MESSAGE_BYTES = 1 << 20
 
+_READ_CHUNK = 64 * 1024
+
 
 async def serve_lines(
     server: McpServer,
     reader: asyncio.StreamReader,
     emit: Callable[[str], None],
+    *,
+    max_bytes: int = MAX_MESSAGE_BYTES,
 ) -> None:
     """Read newline-delimited JSON-RPC from ``reader`` until EOF, answering via ``emit``.
 
     ``emit`` takes one serialised message, without its newline; JSON encoding escapes any
     newline inside a string, so a message is always exactly one line. Requests are answered
     one at a time, in order: a second physical command never races the first.
+
+    Framing is done here rather than with ``readline`` so that an oversized message is
+    discarded *through its own newline*: its tail is never parsed as a message of its own.
     """
-    while True:
-        try:
-            line = await reader.readline()
-        except ValueError:
-            # Over the limit. asyncio has discarded the oversized line; carry on.
-            emit(_encode(_rpc_error(None, PARSE_ERROR, "message too large")))
-            continue
-        if not line:
-            return
+    buffer = bytearray()
+    discarding = False
+
+    async def process(line: bytes) -> None:
         if not line.strip():
-            continue
+            return
         try:
             message = json.loads(line)
         except (json.JSONDecodeError, UnicodeDecodeError):
             emit(_encode(_rpc_error(None, PARSE_ERROR, "invalid JSON")))
-            continue
-        response = await server.handle(message)
+            return
+        try:
+            response = await server.handle(message)
+        except Exception:
+            # The loop must outlive any one request: a client that loses this process
+            # mid-command cannot ask what happened.
+            log.exception("bedjet mcp: unhandled error answering a request")
+            request_id = message.get("id") if isinstance(message, dict) else None
+            response = _rpc_error(request_id, INTERNAL_ERROR, "internal error")
         if response is not None:
             emit(_encode(response))
+
+    while True:
+        chunk = await reader.read(_READ_CHUNK)
+        if not chunk:
+            if buffer and not discarding:
+                await process(bytes(buffer))
+            return
+        buffer += chunk
+        while True:
+            newline = buffer.find(b"\n")
+            if newline == -1:
+                if len(buffer) > max_bytes:
+                    if not discarding:
+                        emit(_encode(_rpc_error(None, PARSE_ERROR, "message too large")))
+                        discarding = True
+                    buffer.clear()
+                break
+            line = bytes(buffer[:newline])
+            del buffer[: newline + 1]
+            if discarding:
+                discarding = False  # that newline ended the oversized message
+                continue
+            if len(line) > max_bytes:
+                emit(_encode(_rpc_error(None, PARSE_ERROR, "message too large")))
+                continue
+            await process(line)
 
 
 def _encode(message: dict[str, Any]) -> str:
@@ -532,7 +599,7 @@ async def run_stdio(endpoint: DaemonEndpoint, *, version: str = "0") -> None:
     stderr, which is the default for :mod:`logging`.
     """
     loop = asyncio.get_running_loop()
-    reader = asyncio.StreamReader(limit=MAX_MESSAGE_BYTES)
+    reader = asyncio.StreamReader()
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
 
     def emit(line: str) -> None:
