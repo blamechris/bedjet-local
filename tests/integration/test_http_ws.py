@@ -21,6 +21,7 @@ from bedjet_local.integrations.http_ws import (
     ROUTES,
     ConfigurationRefused,
     ServerConfig,
+    UnauthorizedWatch,
     build_app,
     host_is_permitted,
     hostname_of,
@@ -73,6 +74,167 @@ def test_loopback_addresses_are_recognised_in_both_families() -> None:
     ServerConfig(host="127.0.0.1")
     ServerConfig(host="::1")
     ServerConfig(host="localhost")
+
+
+# ── repeated refusals: logged, never locked out (#54) ─────────────────────────────────────
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if "refused for a missing or wrong token" in r.getMessage()
+    ]
+
+
+def test_refusals_below_the_threshold_log_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    clock = _Clock()
+    watch = UnauthorizedWatch(clock, threshold=5, window_s=60)
+    for _ in range(4):
+        assert not watch.refused("100.64.0.7")
+        clock.now += 1
+    assert _warnings(caplog) == []
+
+
+def test_the_threshold_within_the_window_logs_one_warning_naming_the_peer(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = _Clock()
+    watch = UnauthorizedWatch(clock, threshold=5, window_s=60)
+    results = []
+    for _ in range(12):
+        results.append(watch.refused("100.64.0.7"))
+        clock.now += 1
+    assert results.count(True) == 1 and results[4] is True
+    (message,) = _warnings(caplog)
+    assert "100.64.0.7" in message and "Nobody is locked out" in message
+
+
+def test_refusals_spread_wider_than_the_window_never_warn(caplog: pytest.LogCaptureFixture) -> None:
+    clock = _Clock()
+    watch = UnauthorizedWatch(clock, threshold=5, window_s=60)
+    for _ in range(50):
+        watch.refused("100.64.0.7")
+        clock.now += 16  # 5 refusals span 64 s
+    assert _warnings(caplog) == []
+
+
+def test_a_peer_still_refused_is_warned_about_again_once_per_window(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = _Clock()
+    watch = UnauthorizedWatch(clock, threshold=5, window_s=60)
+    for _ in range(130):  # 130 s at one a second
+        watch.refused("100.64.0.7")
+        clock.now += 1
+    assert len(_warnings(caplog)) == 3  # at 4 s, 64 s and 124 s
+
+
+def test_peers_are_counted_separately(caplog: pytest.LogCaptureFixture) -> None:
+    clock = _Clock()
+    watch = UnauthorizedWatch(clock, threshold=5, window_s=60)
+    for i in range(8):
+        watch.refused(f"100.64.0.{i % 2}")  # four each
+    assert _warnings(caplog) == []
+
+
+def test_tracked_peers_are_bounded() -> None:
+    clock = _Clock()
+    watch = UnauthorizedWatch(clock, threshold=5, window_s=60, max_peers=3)
+    for i in range(10):
+        watch.refused(f"10.0.0.{i}")
+    assert len(watch._refusals) == 3
+    # The most recently heard peers are the ones kept.
+    assert list(watch._refusals) == ["10.0.0.7", "10.0.0.8", "10.0.0.9"]
+
+
+def test_the_window_boundary_is_inclusive_and_so_is_the_cooldown(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = _Clock()
+    watch = UnauthorizedWatch(clock, threshold=5, window_s=60)
+    for _ in range(4):
+        watch.refused("100.64.0.7")
+        clock.now += 15
+    assert watch.refused("100.64.0.7")  # five refusals spanning exactly 60 s
+
+    burst = UnauthorizedWatch(clock, threshold=5, window_s=60)
+    start = clock.now
+    assert [burst.refused("100.64.0.9") for _ in range(5)] == [False] * 4 + [True]
+    clock.now = start + 59.999
+    assert not burst.refused("100.64.0.9")  # in the window, but still inside the cooldown
+    clock.now = start + 60
+    assert burst.refused("100.64.0.9")  # exactly one window after the last warning
+
+    late = UnauthorizedWatch(_Clock(), threshold=5, window_s=60)
+    for _ in range(4):
+        late.refused("100.64.0.8")
+        late._clock.now += 15.001  # type: ignore[attr-defined]
+    assert not late.refused("100.64.0.8")  # five refusals spanning just over 60 s
+    assert len(_warnings(caplog)) == 3
+
+
+def test_quiet_peers_are_pruned_and_evicted_peers_lose_their_cooldown() -> None:
+    clock = _Clock()
+    watch = UnauthorizedWatch(clock, threshold=2, window_s=60, max_peers=3)
+    watch.refused("10.0.0.1")
+    assert watch.refused("10.0.0.1")  # warned, so it has a cooldown
+    clock.now += 61
+    watch.refused("10.0.0.2")  # the first peer has gone quiet: pruned on the way in
+    assert list(watch._refusals) == ["10.0.0.2"]
+    assert "10.0.0.1" not in watch._warned_at
+    watch.refused("10.0.0.3")
+    watch.refused("10.0.0.4")
+    watch.refused("10.0.0.5")  # full of live peers: the least recently refused goes
+    assert list(watch._refusals) == ["10.0.0.3", "10.0.0.4", "10.0.0.5"]
+
+
+async def test_a_failing_observer_does_not_change_the_401(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(self: UnauthorizedWatch, peer: str | None) -> bool:
+        raise RuntimeError("log handler is broken")
+
+    monkeypatch.setattr(UnauthorizedWatch, "refused", broken)
+    transport = MockTransport()
+    client, session = await _client(transport, config=ServerConfig(token=TOKEN))
+    try:
+        response = await client.get("/api/v1/state", headers={"Authorization": "Bearer wrong"})
+        assert response.status == 401
+        assert (await response.json())["error"] == "unauthorized"
+    finally:
+        await client.close()
+        await session.stop()
+
+
+async def test_repeated_wrong_tokens_are_logged_without_the_value_and_lock_nobody_out(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    transport = MockTransport()
+    client, session = await _client(transport, config=ServerConfig(token=TOKEN))
+    guess = "not-the-token-but-long-enough"
+    try:
+        for _ in range(UnauthorizedWatch.THRESHOLD * 2):
+            response = await client.get(
+                "/api/v1/state", headers={"Authorization": f"Bearer {guess}"}
+            )
+            assert response.status == 401
+        (message,) = _warnings(caplog)  # once, not once per refusal
+        assert "127.0.0.1" in message
+        assert guess not in caplog.text and TOKEN not in caplog.text
+
+        # No lockout: the right token still works straight away.
+        ok = await client.get("/api/v1/state", headers={"Authorization": f"Bearer {TOKEN}"})
+        assert ok.status == 200
+    finally:
+        await client.close()
+        await session.stop()
 
 
 async def test_the_token_is_required_and_only_in_a_header() -> None:
