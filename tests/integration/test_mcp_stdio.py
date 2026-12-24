@@ -18,8 +18,8 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from bedjet_local.api import BedJetAPI, agent_contract, available_modes
 from bedjet_local.cli import main
-from bedjet_local.integrations.http_ws import ROUTES, ServerConfig, build_app
 from bedjet_local.integrations import mcp_stdio
+from bedjet_local.integrations.http_ws import ROUTES, ServerConfig, build_app
 from bedjet_local.integrations.mcp_stdio import (
     EXCLUDED_OPERATIONS,
     LATEST_PROTOCOL_VERSION,
