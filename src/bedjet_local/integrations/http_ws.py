@@ -31,11 +31,13 @@ import functools
 import ipaddress
 import json
 import logging
+import re
 import secrets
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
+from urllib.parse import urlsplit
 
 from aiohttp import WSMsgType, web
 
@@ -132,21 +134,58 @@ class ServerConfig:
         return LOOPBACK_HOSTNAMES | self.allowed_hosts | {self.host}
 
 
-def hostname_of(header: str) -> str:
-    """The hostname in a ``Host`` header, without the port.
+#: What a name in a ``Host`` header may be made of: letters, digits, dots and hyphens.
+_HOSTNAME_CHARS = re.compile(r"[A-Za-z0-9.-]+")
+
+
+def hostname_of(header: str) -> str | None:
+    """The hostname in a ``Host`` header, without the port, or ``None`` if it is not one.
 
     Bracketed IPv6 (``[::1]:8787``) and bare IPv6 (``::1``) both have to survive this, which
-    a naive ``split(":")[0]`` does not — it turns ``[::1]:8787`` into ``[``.
+    a naive ``split(":")[0]`` does not: it turns ``[::1]:8787`` into ``[``.
+
+    Strict, so a value with anything but a host and an optional port is not read as a host.
+    ``localhost:8787@evil.invalid`` is not ``localhost``. The value must parse as
+    ``host[:port]`` and rebuild to exactly what was sent (case aside), so userinfo, a path, a
+    query, an empty or non-numeric port, and characters no hostname has all give ``None``.
     """
     value = header.strip()
-    if value.startswith("["):
-        end = value.find("]")
-        return value[1:end] if end != -1 else value.lstrip("[")
-    return value.rsplit(":", 1)[0] if value.count(":") == 1 else value
+    if not value:
+        return None
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        pass
+    else:
+        return value  # a bare address, including unbracketed IPv6
+    try:
+        parts = urlsplit("//" + value)
+        hostname = parts.hostname
+        port = parts.port
+    except ValueError:
+        return None
+    if not hostname:
+        return None
+    if ":" in hostname:
+        try:
+            ipaddress.IPv6Address(hostname)
+        except ValueError:
+            return None
+    elif not _HOSTNAME_CHARS.fullmatch(hostname):
+        return None
+    rebuilt = f"[{hostname}]" if ":" in hostname else hostname
+    if port is not None:
+        rebuilt += f":{port}"
+    if rebuilt.lower() != value.lower():
+        return None
+    return hostname
 
 
 def host_is_permitted(header: str, config: ServerConfig) -> bool:
     """Whether a ``Host`` header is one this service should answer to.
+
+    A missing, empty or malformed ``Host`` is refused: every HTTP/1.1 client sends one, and
+    a value this cannot read as ``host[:port]`` is not a request addressed to us.
 
     **An IP literal always passes, and that is not a hole.** DNS rebinding needs a *name*:
     the attacker points a hostname they control at an address inside the victim's network,
@@ -159,15 +198,19 @@ def host_is_permitted(header: str, config: ServerConfig) -> bool:
     check and the token that answer it, not this one.
     """
     hostname = hostname_of(header)
-    if not hostname:
-        return True
+    if hostname is None:
+        return False
     try:
         ipaddress.ip_address(hostname)
     except ValueError:
         pass
     else:
         return True
-    permitted = {hostname_of(entry).lower() for entry in config.permitted_hosts()}
+    permitted = {
+        name.lower()
+        for name in (hostname_of(entry) for entry in config.permitted_hosts())
+        if name is not None
+    }
     return hostname.lower() in permitted
 
 
@@ -518,8 +561,15 @@ def build_app(api: BedJetAPI, config: ServerConfig | None = None) -> web.Applica
     app.router.add_get("/", functools.partial(handle_page, simulated=app[_CONFIG_KEY].simulated))
     app.router.add_get("/manifest.webmanifest", handle_manifest)
     app.router.add_get(r"/icon-{size:192|512}.png", handle_icon)
+    app.on_response_prepare.append(_no_sniff)
     app.on_shutdown.append(_close_sockets)
     return app
+
+
+async def _no_sniff(_request: web.Request, response: web.StreamResponse) -> None:
+    """Every response says what it is and means it: no browser content-type sniffing, on
+    the JSON API, the manifest and the icons as well as the page."""
+    response.headers["X-Content-Type-Options"] = "nosniff"
 
 
 async def _close_sockets(app: web.Application) -> None:

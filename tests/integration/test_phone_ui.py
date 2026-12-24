@@ -149,8 +149,11 @@ async def test_the_page_is_installable_as_a_web_app(rig) -> None:  # type: ignor
     assert 'rel="manifest"' in PAGE and "viewport" in PAGE
     manifest = await (await client.get("/manifest.webmanifest")).json()
     assert manifest["display"] == "standalone" and manifest["start_url"] == "/"
+    assert manifest["id"] == "/"
     sizes = {icon["sizes"] for icon in manifest["icons"]}
     assert sizes == {"192x192", "512x512"}
+    maskable = {icon["sizes"] for icon in manifest["icons"] if icon["purpose"] == "maskable"}
+    assert maskable == sizes, "a launcher that masks icons needs one at each size"
     for icon in manifest["icons"]:
         response = await client.get(icon["src"])
         assert response.status == 200 and response.content_type == "image/png"
@@ -198,3 +201,23 @@ def test_the_csp_hashes_the_script_that_is_served() -> None:
 
     digest = base64.b64encode(hashlib.sha256(_SCRIPT.encode()).digest()).decode()
     assert f"sha256-{digest}" in CSP and _SCRIPT in PAGE
+
+
+def test_the_icon_disc_sits_inside_the_maskable_safe_zone() -> None:
+    """A maskable icon keeps a centred circle of radius 40%; the disc must fit inside it."""
+    import zlib
+
+    from bedjet_local.integrations.web_ui import icon_png
+
+    size = 192
+    png = icon_png(size)
+    start = png.index(b"IDAT") + 4
+    length = int.from_bytes(png[start - 8 : start - 4], "big")
+    rows = zlib.decompress(png[start : start + length])
+    stride = 1 + size * 3
+    centre = size / 2
+    for y in range(size):
+        for x in range(size):
+            pixel = rows[y * stride + 1 + x * 3 : y * stride + 4 + x * 3]
+            if pixel != bytes((17, 17, 17)):
+                assert (x - centre) ** 2 + (y - centre) ** 2 <= (0.40 * size) ** 2, (x, y)

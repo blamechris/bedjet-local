@@ -142,6 +142,67 @@ def test_ipv6_host_headers_survive_the_port_split() -> None:
     assert hostname_of("localhost") == "localhost"
 
 
+def test_a_host_header_with_anything_but_host_and_port_is_not_read_as_a_host() -> None:
+    """``localhost:8787@evil.invalid`` used to parse as ``localhost``. A value must be
+    exactly ``host[:port]``; userinfo, paths, queries, bad ports and junk give ``None``."""
+    for junk in (
+        "localhost:8787@evil.invalid",
+        "evil.invalid@localhost",
+        "localhost/evil",
+        "localhost?x=1",
+        "localhost#x",
+        "localhost:",
+        "localhost:http",
+        "localhost:99999",
+        "local host",
+        "[::1",
+        "[::1]junk",
+        "",
+        "   ",
+    ):
+        assert hostname_of(junk) is None, junk
+    assert hostname_of("LOCALHOST:8787") == "localhost"
+    assert hostname_of("127.0.0.1:8787") == "127.0.0.1"
+    assert hostname_of("127.0.0.1") == "127.0.0.1"
+
+
+def test_a_malformed_or_empty_host_is_not_permitted() -> None:
+    config = ServerConfig()
+    assert host_is_permitted("localhost:8787", config) is True
+    assert host_is_permitted("localhost:8787@evil.invalid", config) is False
+    assert host_is_permitted("127.0.0.1:8787@evil.invalid", config) is False
+    assert host_is_permitted("", config) is False
+
+
+async def test_an_empty_host_is_refused_everywhere_but_healthz() -> None:
+    transport = MockTransport()
+    client, session = await _client(transport)
+    try:
+        refused = await client.get("/api/v1/state", headers={"Host": ""})
+        assert refused.status == 403
+        page = await client.get("/", headers={"Host": ""})
+        assert page.status == 403
+        health = await client.get("/healthz", headers={"Host": ""})
+        assert health.status == 200
+    finally:
+        await client.close()
+        await session.stop()
+
+
+async def test_every_response_forbids_content_type_sniffing() -> None:
+    transport = MockTransport()
+    client, session = await _client(transport)
+    try:
+        for path in ("/", "/manifest.webmanifest", "/icon-192.png", "/healthz", "/api/v1/state"):
+            response = await client.get(path)
+            assert response.headers.get("X-Content-Type-Options") == "nosniff", path
+        refused = await client.get("/api/v1/state", headers={"Host": "attacker.invalid"})
+        assert refused.headers.get("X-Content-Type-Options") == "nosniff"
+    finally:
+        await client.close()
+        await session.stop()
+
+
 async def test_an_unrecognised_host_header_is_refused() -> None:
     """DNS rebinding arrives as a request that reached this port by resolving somebody
     else's name to 127.0.0.1. A request genuinely addressed to us names us."""
