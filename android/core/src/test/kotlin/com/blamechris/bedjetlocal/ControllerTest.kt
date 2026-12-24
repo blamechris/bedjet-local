@@ -17,6 +17,7 @@ import com.blamechris.bedjetlocal.service.CommandOutcome
 import com.blamechris.bedjetlocal.transport.FakeBedJet
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -479,9 +480,37 @@ class ControllerTest {
         val preset = Preset("Wrong", CommandMode.COOL, targetC = 30.0, fanPercent = 60)
         rig.controller.request(BedCommand.RunPreset(preset))
         val outcome = rig.outcome()
-        assertTrue("got $outcome", outcome is CommandOutcome.Refused)
-        assertTrue((outcome as CommandOutcome.Refused).reason.contains("01 02"))
+        // Not "refused": the mode step was sent and the bed changed.
+        assertTrue("got $outcome", outcome is CommandOutcome.Partial)
+        assertEquals("01 02", (outcome as CommandOutcome.Partial).sentHex)
+        assertFalse("got ${outcome.detail}", outcome.detail.contains("Nothing was sent"))
         assertEquals("the fan step was never sent", listOf("01 02"), rig.sent)
+    }
+
+    @Test
+    fun `a preset refused at its first step is refused, nothing having been sent`() = runTest {
+        val rig = rig(running = StatusMode.COOL).connected()
+        // Already in cool, so the mode step sends nothing; 30 C is outside cool's range.
+        val preset = Preset("Wrong", CommandMode.COOL, targetC = 30.0, fanPercent = 60)
+        rig.controller.request(BedCommand.RunPreset(preset))
+        val outcome = rig.outcome()
+        assertTrue("got $outcome", outcome is CommandOutcome.Refused)
+        assertTrue(rig.sent.isEmpty())
+    }
+
+    @Test
+    fun `coming back while the link is being released still ends with a link that notices a drop`() = runTest {
+        val rig = rig(running = StatusMode.COOL).connected()
+        val leaving = launch { rig.controller.stop() }
+        runCurrent() // the old loop is cancelled and part-way through its release
+        rig.controller.start()
+        leaving.join()
+        rig.controller.snapshot.first { it.link == LinkState.CONNECTED }
+        val connects = rig.bed.connectCount
+        rig.bed.dropLink()
+        advanceTimeBy(10_000)
+        assertEquals("the drop was noticed and the link reopened", connects + 1, rig.bed.connectCount)
+        assertEquals(LinkState.CONNECTED, rig.now.link)
     }
 
     @Test
