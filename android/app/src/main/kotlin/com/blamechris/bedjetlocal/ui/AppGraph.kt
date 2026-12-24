@@ -6,6 +6,7 @@ import com.blamechris.bedjetlocal.control.OwnershipStore
 import com.blamechris.bedjetlocal.control.PairingInspector
 import com.blamechris.bedjetlocal.control.Scanner
 import com.blamechris.bedjetlocal.transport.Transport
+import com.blamechris.bedjetlocal.transport.readOnly
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,7 +58,8 @@ class AppGraph(
             stopGraceMs: Long = DEFAULT_STOP_GRACE_MS,
             isSimulator: Boolean = false,
         ): AppGraph {
-            val pairing = PairingInspector(transport, ownership, scope, nowMs)
+            // Read-only by type: pairing is handed a view of the transport that cannot write.
+            val pairing = PairingInspector(transport.readOnly(), ownership, scope, nowMs)
             return AppGraph(
                 transport, ownership, attended,
                 BedJetController(transport, ownership, attended, scope, nowMs).also {

@@ -105,4 +105,4 @@ fun verifyChecksum(packet: ByteArray): Boolean =
     packet.isNotEmpty() && packet.sumOf { it.toInt() and 0xFF } % 256 == 0
 
 fun ByteArray.toHex(separator: String = " "): String =
-    joinToString(separator) { "%02x".format(it.toInt() and 0xFF) }
+    joinToString(separator) { "%02x".format(java.util.Locale.ROOT, it.toInt() and 0xFF) }

@@ -4,7 +4,7 @@ import com.blamechris.bedjetlocal.device.BedJetState
 import com.blamechris.bedjetlocal.protocol.Decode
 import com.blamechris.bedjetlocal.protocol.Gatt
 import com.blamechris.bedjetlocal.protocol.StatusPacket
-import com.blamechris.bedjetlocal.transport.Transport
+import com.blamechris.bedjetlocal.transport.ReadOnlyTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -37,7 +37,7 @@ data class Reading(
  * notification is handed to it, so the fields below need no locking.
  */
 class StatusReader(
-    private val transport: Transport,
+    private val transport: ReadOnlyTransport,
     private val scope: CoroutineScope,
     private val nowMs: () -> Long,
 ) {
@@ -115,6 +115,15 @@ class StatusReader(
         publish(Decode.decodeStatus(Decode.reassemble(first, remainder)))
     }
 
+    /**
+     * Readings are published in the order they are completed, and [Reading.seq] counts that
+     * order. A split packet is published when its follow-up read returns, so if a whole
+     * notification were published while that read was in flight, the split packet that
+     * started earlier would be published after it. The real unit always splits (RL-012) and
+     * only one follow-up read is in flight at a time, so in practice the order is the order
+     * the bed sent them. Consumers compare [Reading.seq] and [Reading.atMs], never assume a
+     * later reading describes a later moment at the bed by more than that.
+     */
     private fun publish(packet: StatusPacket) {
         // Includes the declared-length rule: a packet declaring fewer bytes than the fields we
         // act on is never trustworthy, whatever its checksum says (StatusPacket, #57).

@@ -2,7 +2,7 @@ package com.blamechris.bedjetlocal.control
 
 import com.blamechris.bedjetlocal.device.BedJetState
 import com.blamechris.bedjetlocal.service.StatusReader
-import com.blamechris.bedjetlocal.transport.Transport
+import com.blamechris.bedjetlocal.transport.ReadOnlyTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -43,14 +43,16 @@ sealed interface PairingState {
  * The deliberate pairing step (ADR-0008 decision 3): connect to one candidate **read-only**,
  * show what it reports, and register it only when the owner says that is their bed.
  *
- * It has no commander and constructs none, so nothing here can send a command. The
+ * It is given a [ReadOnlyTransport], which has no write, so nothing here can send a command,
+ * and the compiler enforces it (build it with `transport.readOnly()`, which cannot be cast
+ * back). It has no commander and constructs none. The
  * connection is released after [INSPECT_LIMIT_MS] whatever happens: if the candidate turns out
  * to be someone else's unit, their slot is given back without anyone having to act.
  *
  * [scope] must be confined to one thread.
  */
 class PairingInspector(
-    private val transport: Transport,
+    private val transport: ReadOnlyTransport,
     private val ownership: OwnershipStore,
     private val scope: CoroutineScope,
     private val nowMs: () -> Long,
