@@ -47,7 +47,13 @@ that the heater may have obeyed, not as a failure.
 - A browser extension or malware on the phone can read `localStorage`. That is the threat
   model of any token the owner holds.
 
+## Non-browser phone clients
+
+An Android app such as HTTP Shortcuts is not a browser: it sends no `Origin` and a bare
+address in `Host`, so it needs no change here and keeps the same token requirement
+(`docs/ANDROID-SHORTCUTS.md`, tested in `tests/integration/test_android_shortcuts.py`).
+
 ## Not decided here
 
-Voice assistants. Google Home has no local path that calls an arbitrary LAN HTTP endpoint;
-the options and their exposure are in the hand-off for the owner's decision.
+Voice assistants. No documented Google path starts one specific shortcut by voice; see
+`docs/ANDROID-SHORTCUTS.md`.
