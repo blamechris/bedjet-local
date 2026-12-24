@@ -13,6 +13,8 @@ import com.blamechris.bedjetlocal.service.CommandOutcome
 import java.util.Locale
 import kotlin.math.roundToInt
 
+private val SAYS_NOT_SENT = Regex("nothing was sent|not sent", RegexOption.IGNORE_CASE)
+
 /** How an outcome is drawn. The four kinds are never merged. */
 enum class OutcomeKind { CONFIRMED, ALREADY_SO, REFUSED, PARTIAL, UNVERIFIED }
 
@@ -25,7 +27,7 @@ fun outcomeView(outcome: CommandOutcome): OutcomeView = when (outcome) {
     is CommandOutcome.Refused -> OutcomeView(
         OutcomeKind.REFUSED,
         // Most reasons already say so in their own words; say it once.
-        if (outcome.reason.contains("sent", ignoreCase = true)) outcome.reason else "Nothing was sent. ${outcome.reason}",
+        if (SAYS_NOT_SENT.containsMatchIn(outcome.reason)) outcome.reason else "Nothing was sent. ${outcome.reason}",
         outcome.description,
     )
     is CommandOutcome.Partial -> OutcomeView(

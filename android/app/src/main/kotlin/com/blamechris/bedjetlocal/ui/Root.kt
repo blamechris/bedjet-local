@@ -73,7 +73,9 @@ fun AppContent(graph: AppGraph, setSimulator: (Boolean) -> Unit) {
     val scroll = rememberScrollState()
     // A request for confirmation, a command in flight and its result are drawn at the top.
     // Bring them into view whenever one changes, wherever the person had scrolled to.
-    LaunchedEffect(snap.inProgress, snap.lastOutcome, screen) { scroll.scrollTo(0) }
+    LaunchedEffect(snap.inProgress, snap.lastOutcome, screen) {
+        if (screen == Screen.CONTROL) scroll.scrollTo(0)
+    }
 
     Scaffold(
         topBar = { if (graph.isSimulator) SimulatorBanner() },

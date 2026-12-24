@@ -82,9 +82,11 @@ fun ControlScreen(graph: AppGraph, snap: BedSnapshot, now: Long, scroll: ScrollS
 
     // A question is only good for the moment it was asked in. Anything that changes what the
     // bed is doing (a command starting, OFF included, or the link going) withdraws it.
-    LaunchedEffect(snap.inProgress, snap.link, snap.lastOutcome) {
+    LaunchedEffect(snap.inProgress, snap.link, snap.lastOutcome, stale) {
         val asked = pending ?: return@LaunchedEffect
-        if (snap.inProgress != null || snap.link != LinkState.CONNECTED || snap.lastOutcome !== asked.askedAfter) {
+        if (snap.inProgress != null || snap.link != LinkState.CONNECTED || stale ||
+            snap.lastOutcome !== asked.askedAfter
+        ) {
             pending = null
         }
     }

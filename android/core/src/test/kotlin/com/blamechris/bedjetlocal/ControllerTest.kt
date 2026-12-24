@@ -483,6 +483,7 @@ class ControllerTest {
         // Not "refused": the mode step was sent and the bed changed.
         assertTrue("got $outcome", outcome is CommandOutcome.Partial)
         assertEquals("01 02", (outcome as CommandOutcome.Partial).sentHex)
+        assertFalse("got ${outcome.detail}", outcome.detail.contains("Nothing was sent"))
         assertEquals("the fan step was never sent", listOf("01 02"), rig.sent)
     }
 

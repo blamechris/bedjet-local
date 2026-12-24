@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -157,7 +158,10 @@ class BedJetController(
     private fun launchLoop(): Job {
         val previous = lastLoop
         return scope.launch {
-            previous?.cancelAndJoin()
+            // Not cancellable: a loop that gave up waiting here would end at once, and the
+            // loop after it would then start while the one before is still releasing.
+            withContext(NonCancellable) { previous?.cancelAndJoin() }
+            currentCoroutineContext().ensureActive()
             linkLoop()
         }.also { lastLoop = it }
     }
@@ -489,7 +493,10 @@ class BedJetController(
                     CommandOutcome.Partial(
                         name,
                         sent.joinToString(", "),
-                        "Stopped at '${outcome.description}': ${outcome.reason}",
+                        // The step's own "nothing was sent" is true of that step only.
+                        "Stopped at '${outcome.description}': " +
+                            outcome.reason.replace("Nothing was sent.", "").trim() +
+                            " That step and the ones after it were not sent.",
                     )
                 }
                 is CommandOutcome.Partial -> error("a single step is never partial")
