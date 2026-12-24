@@ -58,3 +58,22 @@ jobs:
       - run: uv run ruff check src tests
       - run: uv run ruff format --check src tests
       - run: uv run mypy
+
+  android:
+    name: Android (unit tests + debug build)
+    runs-on: ubuntu-latest
+    # No Bluetooth adapter, no BedJet, no emulator: this job only runs JVM unit tests and
+    # compiles the debug APK, and never reaches a device (AGENTS.md rule 4). It needs no
+    # secrets and no signing key.
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - name: Unit tests + debug build
+        working-directory: android
+        run: ./gradlew --no-daemon :core:test :app:testDebugUnitTest :app:assembleDebug
