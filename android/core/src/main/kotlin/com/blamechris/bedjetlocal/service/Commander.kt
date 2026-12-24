@@ -200,7 +200,8 @@ class Commander(
 
     /** A write that reached the radio, or the outcome of one that may not have. */
     private sealed interface Handover {
-        class Sent(val id: Long, val sentHex: String, val seqAtWrite: Long, val atMs: Long) : Handover
+        /** [completedAtMs]: when the radio reported the write done, not when it was started. */
+        class Sent(val id: Long, val sentHex: String, val seqAtWrite: Long, val completedAtMs: Long) : Handover
 
         class Failed(val outcome: CommandOutcome) : Handover
     }
@@ -213,8 +214,7 @@ class Commander(
         val seqAtWrite = readings.value?.seq ?: 0L
         // Marked before the write and cleared only by a confirmation, so an interrupted
         // command leaves it set.
-        val atMs = nowMs()
-        val id = gate.begin(atMs)
+        val id = gate.begin(nowMs())
         try {
             // Not cancellable: once the bytes are handed over, we must know whether the hand-over
             // completed, so that a cancelled command is never mistaken for an unsent one.
@@ -244,13 +244,16 @@ class Commander(
                 ),
             )
         }
-        return Handover.Sent(id, sentHex, seqAtWrite, atMs)
+        // Taken after the write returns: on Android a write can wait behind a status read, and a
+        // reading published during that wait predates the write reaching the bed.
+        return Handover.Sent(id, sentHex, seqAtWrite, nowMs())
     }
 
     /**
      * Wait, outside the gate, for the bed's own status to show what [sent] asked for.
      *
-     * @param quietAfterWrite only a reading taken [POST_WRITE_QUIET_MS] after the write counts.
+     * @param quietAfterWrite only a reading taken [POST_WRITE_QUIET_MS] after the write
+     *   completed counts (completed, not started: the write may have queued behind a read).
      *   OFF sent behind an unconfirmed write uses it: a standby packet already on its way may
      *   predate that earlier write taking effect, and must not confirm OFF.
      */
@@ -262,7 +265,7 @@ class Commander(
     ): CommandOutcome {
         if (sent is Handover.Failed) return sent.outcome
         sent as Handover.Sent
-        val notBefore = if (quietAfterWrite) sent.atMs + POST_WRITE_QUIET_MS else Long.MIN_VALUE
+        val notBefore = if (quietAfterWrite) sent.completedAtMs + POST_WRITE_QUIET_MS else Long.MIN_VALUE
         val after = withTimeoutOrNull(settleTimeoutMs) {
             merge(
                 readings.filterNotNull().filter {

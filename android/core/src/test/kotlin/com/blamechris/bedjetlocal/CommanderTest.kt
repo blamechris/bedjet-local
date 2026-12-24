@@ -564,4 +564,22 @@ class CommanderTest {
             testScheduler.currentTime - pressed >= Commander.POST_WRITE_QUIET_MS,
         )
     }
+
+    @Test
+    fun `the 2 s confirmation wait for OFF starts when its write completes, not when it was started`() = runTest {
+        val rig = rig() // standby, and fresh readings keep saying so
+        val commander = rig.commander
+        rig.bed.failWrites = "GATT error 133" // unconfirmed: it may have reached the bed
+        expect<CommandOutcome.Unverified>(commander.setMode(CommandMode.HEAT))
+        rig.bed.failWrites = null
+        // OFF's write is slow to complete, as when it queues behind a status read. Standby
+        // readings keep arriving meanwhile; none of them may confirm it.
+        rig.bed.writeDelayMs = 3_000
+        val pressed = testScheduler.currentTime
+        expect<CommandOutcome.Confirmed>(commander.sendOff())
+        assertTrue(
+            "confirmed at ${testScheduler.currentTime - pressed} ms",
+            testScheduler.currentTime - pressed >= 3_000 + Commander.POST_WRITE_QUIET_MS,
+        )
+    }
 }
