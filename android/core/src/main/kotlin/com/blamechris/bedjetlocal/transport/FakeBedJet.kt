@@ -54,6 +54,9 @@ class FakeBedJet(
     /** [write] throws with this message. */
     var failWrites: String? = null
 
+    /** [write] throws a cancellation, as a transport may when the link dies under a pending write. */
+    var cancelWrites = false
+
     /** [write] never returns: a wedged radio. */
     var hangWrites = false
 
@@ -143,6 +146,7 @@ class FakeBedJet(
         requireConnected()
         delay(GATT_DELAY_MS)
         failWrites?.let { throw TransportException(it) }
+        if (cancelWrites) throw kotlinx.coroutines.CancellationException("the pending write was cancelled")
         if (hangWrites) kotlinx.coroutines.awaitCancellation()
         requireConnected()
         if (!characteristic.equals(Gatt.COMMAND_UUID, ignoreCase = true)) {

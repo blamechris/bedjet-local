@@ -147,7 +147,8 @@ class Commander(
         }
         val sentHex = payload.toHex()
         val seqAtWrite = readings.value?.seq ?: 0L
-        if (!transport.isConnected) {
+        // Checked again right before the write: the baseline wait above can outlast a link.
+        if (!transport.isConnected || !expectedAddress.equals(transport.connectedAddress, ignoreCase = true)) {
             return CommandOutcome.Refused(description, "The link dropped. Nothing was sent.")
         }
         // Set before the write and cleared only by a confirmation, so an interrupted command

@@ -258,11 +258,14 @@ class CommanderTest {
     @Test
     fun `OFF straight after an unconfirmed write is sent, whatever the last reading says`() = runTest {
         val rig = rig() // standby, and a fresh reading says so
-        rig.bed.silent = true // the bed acts on writes but we hear nothing more
+        // The heat write is handed over but the bed never shows it: every reading before and
+        // after OFF is pressed says standby, and they keep arriving, so the newest is fresh.
+        rig.bed.ignoreCommands = true
         expect<CommandOutcome.Unverified>(rig.commander.setMode(CommandMode.HEAT))
-        assertEquals(StatusMode.HEAT, rig.bed.mode)
-        rig.bed.silent = false
-        // Even with readings flowing again, and even if one still said standby, OFF is not skipped.
+        assertEquals(StatusMode.STANDBY, rig.bed.mode)
+        rig.bed.ignoreCommands = false
+        // A fresh "standby" reading is not proof here: the unconfirmed heat may yet take
+        // effect. OFF is written, not skipped as "already so".
         expect<CommandOutcome.Confirmed>(rig.commander.sendOff())
         assertEquals(listOf("01 03", "01 01"), rig.sent)
     }

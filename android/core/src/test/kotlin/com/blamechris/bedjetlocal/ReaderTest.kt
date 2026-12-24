@@ -153,6 +153,27 @@ class ReaderTest {
     }
 
     @Test
+    fun `the shortest trusted packet is the one whose checksum covers every field read`() = runTest {
+        // A real packet cut to [total] bytes: the length byte rewritten, the checksum recomputed.
+        fun cut(total: Int): ByteArray {
+            val body = Fixtures.COOL.copyOfRange(0, total - 1)
+            body[2] = (total - (Fixtures.COOL.size - Fixtures.COOL[2])).toByte()
+            return body + com.blamechris.bedjetlocal.protocol.computeChecksum(body).toByte()
+        }
+        val transport = ScriptedTransport()
+        val reader = StatusReader(transport, backgroundScope) { testScheduler.currentTime }
+        reader.start()
+        val under = cut(StatusReader.MIN_TRUSTED_LENGTH - 1)
+        assertTrue(com.blamechris.bedjetlocal.protocol.Decode.decodeStatus(under).isTrustworthy)
+        transport.notify!!(under) // its checksum byte sits where the last field is read
+        runCurrent()
+        assertNull(reader.readings.value)
+        transport.notify!!(cut(StatusReader.MIN_TRUSTED_LENGTH))
+        runCurrent()
+        assertEquals(StatusMode.COOL, reader.readings.value!!.state.mode)
+    }
+
+    @Test
     fun `nothing is published after stop`() = runTest {
         val transport = ScriptedTransport()
         val reader = StatusReader(transport, backgroundScope) { testScheduler.currentTime }

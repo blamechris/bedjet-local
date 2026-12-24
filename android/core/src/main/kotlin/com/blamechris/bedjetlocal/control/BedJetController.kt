@@ -365,14 +365,22 @@ class BedJetController(
                 )
             }
         } catch (e: CancellationException) {
-            // Whoever interrupted this (OFF, or leaving the screen) owns `inProgress` now.
             val interrupted = CommandOutcome.Unverified(
                 label,
                 sentHex = "",
                 detail = "Interrupted before the bed confirmed it. It may or may not have been sent.",
             )
-            _snapshot.update { it.copy(lastOutcome = OutcomeReport(interrupted, nowMs())) }
-            throw e
+            // If this job was cancelled, whoever did it (OFF, or leaving the screen) owns
+            // `inProgress` now. If the cancellation came from below instead (a transport that
+            // cancels a pending operation when the link dies), nobody else will clear it.
+            val cancelledFromOutside = !currentCoroutineContext().isActive
+            _snapshot.update {
+                it.copy(
+                    inProgress = if (cancelledFromOutside) it.inProgress else null,
+                    lastOutcome = OutcomeReport(interrupted, nowMs()),
+                )
+            }
+            if (cancelledFromOutside) throw e
         } catch (e: Exception) {
             // Nothing below should throw; if it does, say the honest thing and keep the scope alive.
             val failed = CommandOutcome.Unverified(

@@ -128,7 +128,11 @@ class StatusReader(
     companion object {
         const val FOLLOW_UP_READ_TIMEOUT_MS = 5_000L
 
-        /** Every field read from a status packet lies below this offset. */
-        const val MIN_TRUSTED_LENGTH = 18
+        /**
+         * The shortest declared packet whose checksum covers every field we read. The last
+         * field read is at offset 17 and the checksum is the last declared byte, so 18 would
+         * put the checksum byte itself where that field is read.
+         */
+        const val MIN_TRUSTED_LENGTH = 19
     }
 }

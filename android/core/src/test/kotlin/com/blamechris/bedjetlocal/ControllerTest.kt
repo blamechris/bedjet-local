@@ -364,6 +364,19 @@ class ControllerTest {
     }
 
     @Test
+    fun `a write cancelled from below does not leave the progress line stuck`() = runTest {
+        val rig = rig(running = StatusMode.COOL).connected()
+        rig.bed.cancelWrites = true
+        rig.controller.request(BedCommand.Fan(100))
+        val outcome = rig.outcome() // waits for inProgress to clear
+        assertTrue("got $outcome", outcome is CommandOutcome.Unverified)
+        rig.bed.cancelWrites = false
+        assertEquals("the controller still takes commands", Gate.Started, rig.controller.request(BedCommand.Off))
+        val off = rig.outcome()
+        assertTrue("got $off", off is CommandOutcome.Confirmed && off.description == "off")
+    }
+
+    @Test
     fun `B1 - heat sent, no reading since, OFF pressed - OFF is written, not skipped as already off`() = runTest {
         val rig = rig().connected() // standby, confirmed by a reading a moment ago
         rig.bed.silent = true // the status has not caught up with what comes next
