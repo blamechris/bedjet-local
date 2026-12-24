@@ -40,7 +40,10 @@ def test_the_file_matches_the_importers_rules() -> None:
     assert len(keys) == len(set(keys))
     assert all(re.fullmatch(r"[A-Za-z0-9_]{1,30}", k) for k in keys)
     for s in SHORTCUTS:
+        assert s["executionType"] == "app"  # ShortcutExecutionType.HTTP's serialized value
         assert s["name"].strip() and 250 <= s["timeout"] <= 86_400_000
+        assert s["method"] in {"GET", "POST"} and s["requestBodyType"] == "custom_text"
+        assert s["responseHandling"]["uiType"] in {"dialog", "toast"}
         assert all(re.fullmatch(r"[A-Za-z0-9-]+", h["key"]) for h in s["headers"])
 
 
@@ -55,12 +58,23 @@ def test_the_file_holds_no_token_and_no_address() -> None:
         auth = [h["value"] for h in s["headers"] if h["key"] == "Authorization"]
         assert auth == ["Bearer {{bedjet_token}}"]
         assert s["url"].startswith("http://{{bedjet_address}}/api/v1/")
+        assert "?" not in s["url"]  # nothing, least of all a token, rides in a URL
+        assert s["excludeFromHistory"] is True and s["followRedirects"] is False
+        assert s["responseHandling"]["failureOutput"] == "simple"  # no request echo on failure
 
 
-def test_heat_asks_for_confirmation_and_nothing_offers_turbo() -> None:
+def test_heat_asks_for_confirmation_and_only_allowed_modes_are_offered() -> None:
     heat = next(s for s in SHORTCUTS if s["name"] == "BedJet Heat")
     assert heat["confirmation"] == "simple"
-    assert "turbo" not in FILE.read_text().lower()
+    assert [s["name"] for s in SHORTCUTS if s.get("confirmation")] == ["BedJet Heat"]
+    modes = {
+        json.loads(s["bodyContent"])["mode"]
+        for s in SHORTCUTS
+        if s["bodyContent"].startswith('{"mode"')
+    }
+    assert modes == {"cool", "heat"}
+    text = FILE.read_text().lower()
+    assert "turbo" not in text and "extended" not in text
 
 
 def _fill(text: str, values: dict[str, str]) -> str:
@@ -98,17 +112,26 @@ async def test_every_shortcut_works_against_the_simulator(client) -> None:  # ty
         if shortcut.get("contentType"):
             headers["Content-Type"] = shortcut["contentType"]
         headers["User-Agent"] = "okhttp/4.12.0"  # what the app sends; never an Origin
+        headers["Host"] = f"192.168.1.50:{client.port}"  # a bare LAN address, not loopback
         assert "Origin" not in headers
         url = _fill(shortcut["url"], values).replace(f"http://127.0.0.1:{client.port}", "")
         body = _fill(shortcut["bodyContent"], values) if shortcut["bodyContent"] else None
-        response = await client.request(
-            shortcut["method"], url, data=body, headers=headers, skip_auto_headers=["Origin"]
-        )
+        response = await client.request(shortcut["method"], url, data=body, headers=headers)
         payload = await response.json()
         assert response.status == 200, (name, payload)
+        state = await (await client.get("/api/v1/state", headers=headers)).json()
+        if name == "BedJet Heat":
+            assert state["mode"] == "heat"
         if name == "BedJet OFF":
-            state = await (await client.get("/api/v1/state", headers=headers)).json()
             assert state["power"] == "off"
+        if name == "BedJet Hand Back":
+            assert state["link"] != "connected"
+
+
+async def test_a_locked_mode_is_refused_with_the_shortcuts_headers(client) -> None:  # type: ignore[no-untyped-def]
+    headers = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
+    response = await client.post("/api/v1/command/mode", data='{"mode": "turbo"}', headers=headers)
+    assert response.status == 409
 
 
 async def test_the_shortcuts_set_what_they_say(client) -> None:  # type: ignore[no-untyped-def]

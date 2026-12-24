@@ -10,7 +10,7 @@
       "shortcuts": [
         {
           "id": "cac426aa-31d1-55cc-a85c-f5f99458a480",
-          "executionType": "http",
+          "executionType": "app",
           "name": "BedJet OFF",
           "description": "Turn the BedJet off",
           "iconName": null,
@@ -35,7 +35,7 @@
           "responseHandling": {
             "uiType": "dialog",
             "successOutput": "response",
-            "failureOutput": "detailed",
+            "failureOutput": "simple",
             "jsonArrayAsTable": false,
             "monospace": true
           },
@@ -46,7 +46,7 @@
         },
         {
           "id": "6cd3471f-cf7e-5cff-a6b6-cdda3cfc3007",
-          "executionType": "http",
+          "executionType": "app",
           "name": "BedJet Cool",
           "description": "Cool mode",
           "iconName": null,
@@ -71,7 +71,7 @@
           "responseHandling": {
             "uiType": "dialog",
             "successOutput": "response",
-            "failureOutput": "detailed",
+            "failureOutput": "simple",
             "jsonArrayAsTable": false,
             "monospace": true
           },
@@ -82,7 +82,7 @@
         },
         {
           "id": "284382c1-1072-5261-a47a-13f7cd8f5ce3",
-          "executionType": "http",
+          "executionType": "app",
           "name": "BedJet Heat",
           "description": "Heat mode (asks first)",
           "iconName": null,
@@ -107,7 +107,7 @@
           "responseHandling": {
             "uiType": "dialog",
             "successOutput": "response",
-            "failureOutput": "detailed",
+            "failureOutput": "simple",
             "jsonArrayAsTable": false,
             "monospace": true
           },
@@ -119,7 +119,7 @@
         },
         {
           "id": "4b613b94-2995-5829-8949-94149c7b86b7",
-          "executionType": "http",
+          "executionType": "app",
           "name": "BedJet Temp",
           "description": "Set target temperature (asks for degrees F)",
           "iconName": null,
@@ -144,7 +144,7 @@
           "responseHandling": {
             "uiType": "dialog",
             "successOutput": "response",
-            "failureOutput": "detailed",
+            "failureOutput": "simple",
             "jsonArrayAsTable": false,
             "monospace": true
           },
@@ -155,7 +155,7 @@
         },
         {
           "id": "a5158e05-ba7f-560e-aa38-fbf0fb7f1e63",
-          "executionType": "http",
+          "executionType": "app",
           "name": "BedJet Fan",
           "description": "Set fan speed (asks for percent)",
           "iconName": null,
@@ -180,7 +180,7 @@
           "responseHandling": {
             "uiType": "dialog",
             "successOutput": "response",
-            "failureOutput": "detailed",
+            "failureOutput": "simple",
             "jsonArrayAsTable": false,
             "monospace": true
           },
@@ -191,7 +191,7 @@
         },
         {
           "id": "1c7dc007-3e8c-5048-bbcf-684163bb3ec1",
-          "executionType": "http",
+          "executionType": "app",
           "name": "BedJet Status",
           "description": "Show the current state",
           "iconName": null,
@@ -216,7 +216,7 @@
           "responseHandling": {
             "uiType": "dialog",
             "successOutput": "response",
-            "failureOutput": "detailed",
+            "failureOutput": "simple",
             "jsonArrayAsTable": false,
             "monospace": true
           },
@@ -227,7 +227,7 @@
         },
         {
           "id": "7a89a6ac-4ab7-574a-84b3-55b012bbcce2",
-          "executionType": "http",
+          "executionType": "app",
           "name": "BedJet Hand Back",
           "description": "Release Bluetooth for 5 minutes so the BedJet app can connect",
           "iconName": null,
@@ -252,7 +252,7 @@
           "responseHandling": {
             "uiType": "dialog",
             "successOutput": "response",
-            "failureOutput": "detailed",
+            "failureOutput": "simple",
             "jsonArrayAsTable": false,
             "monospace": true
           },
@@ -276,7 +276,7 @@
       "isExcludeValueFromExport": true,
       "isSecret": false,
       "title": "BedJet address",
-      "message": "The computer's address and port, as printed in the setup steps"
+      "message": "Numbers only, like 192.168.x.x:8787. No http:// and no trailing slash. Use the IP, not a name."
     },
     {
       "id": "02c84635-74fd-5e65-aa84-b1d8ba137f19",
@@ -287,7 +287,9 @@
       "urlEncode": false,
       "jsonEncode": false,
       "isExcludeValueFromExport": true,
-      "isSecret": true
+      "isSecret": true,
+      "title": "BedJet token",
+      "message": "Paste the token. Never share a screenshot of this screen."
     },
     {
       "id": "cca8d43f-9124-5a83-b8ed-8e0f225a047c",
