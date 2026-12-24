@@ -213,7 +213,10 @@ class DaemonClient:
             return DaemonReply(status=None, body=None, sent=False, failure=str(exc))
         except (TimeoutError, aiohttp.ClientError) as exc:
             # Connected, then lost: the request may have reached the daemon and the device.
-            reason = "timed out" if isinstance(exc, TimeoutError) else str(exc) or type(exc).__name__
+            if isinstance(exc, TimeoutError):
+                reason = "timed out"
+            else:
+                reason = str(exc) or type(exc).__name__
             return DaemonReply(status=None, body=None, sent=True, failure=reason)
 
 
@@ -488,19 +491,20 @@ MAX_MESSAGE_BYTES = 1 << 20
 async def serve_lines(
     server: McpServer,
     reader: asyncio.StreamReader,
-    write: Callable[[bytes], None],
+    emit: Callable[[str], None],
 ) -> None:
-    """Read newline-delimited JSON-RPC from ``reader`` until EOF, answering via ``write``.
+    """Read newline-delimited JSON-RPC from ``reader`` until EOF, answering via ``emit``.
 
-    ``write`` takes one encoded line (``bytes``). Requests are answered one at a time, in
-    order: a second physical command never races the first.
+    ``emit`` takes one serialised message, without its newline; JSON encoding escapes any
+    newline inside a string, so a message is always exactly one line. Requests are answered
+    one at a time, in order: a second physical command never races the first.
     """
     while True:
         try:
             line = await reader.readline()
         except ValueError:
             # Over the limit. asyncio has discarded the oversized line; carry on.
-            write(_encode(_rpc_error(None, PARSE_ERROR, "message too large")))
+            emit(_encode(_rpc_error(None, PARSE_ERROR, "message too large")))
             continue
         if not line:
             return
@@ -509,15 +513,15 @@ async def serve_lines(
         try:
             message = json.loads(line)
         except (json.JSONDecodeError, UnicodeDecodeError):
-            write(_encode(_rpc_error(None, PARSE_ERROR, "invalid JSON")))
+            emit(_encode(_rpc_error(None, PARSE_ERROR, "invalid JSON")))
             continue
         response = await server.handle(message)
         if response is not None:
-            write(_encode(response))
+            emit(_encode(response))
 
 
-def _encode(message: dict[str, Any]) -> bytes:
-    return json.dumps(message, separators=(",", ":")).encode() + b"\n"
+def _encode(message: dict[str, Any]) -> str:
+    return json.dumps(message, separators=(",", ":"))
 
 
 async def run_stdio(endpoint: DaemonEndpoint, *, version: str = "0") -> None:
@@ -530,13 +534,12 @@ async def run_stdio(endpoint: DaemonEndpoint, *, version: str = "0") -> None:
     reader = asyncio.StreamReader(limit=MAX_MESSAGE_BYTES)
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
 
-    def write(data: bytes) -> None:
-        sys.stdout.buffer.write(data)
-        sys.stdout.buffer.flush()
+    def emit(line: str) -> None:
+        print(line, flush=True)
 
     server = McpServer(DaemonClient(endpoint), version=version)
     log.info("bedjet mcp: serving %d tools for the daemon at %s", len(server.tools), endpoint.base)
     try:
-        await serve_lines(server, reader, write)
+        await serve_lines(server, reader, emit)
     finally:
         await server.close()

@@ -258,13 +258,13 @@ async def test_the_stdio_loop_answers_requests_and_survives_garbage() -> None:
     reader.feed_data(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
     reader.feed_data(b'{"jsonrpc":"2.0","id":7,"method":"ping"}\n')
     reader.feed_eof()
-    written: list[bytes] = []
+    written: list[str] = []
     await serve_lines(server, reader, written.append)
     messages = [json.loads(line) for line in written]
     assert messages[0]["error"]["code"] == -32700
     assert messages[1] == {"jsonrpc": "2.0", "id": 7, "result": {}}
     assert len(messages) == 2
-    assert all(line.endswith(b"\n") and line.count(b"\n") == 1 for line in written)
+    assert all("\n" not in line for line in written)
 
 
 async def test_an_oversized_line_is_refused_and_the_loop_carries_on() -> None:
@@ -273,7 +273,7 @@ async def test_an_oversized_line_is_refused_and_the_loop_carries_on() -> None:
     reader.feed_data(b'{"pad":"' + b"x" * 200 + b'"}\n')
     reader.feed_data(b'{"jsonrpc":"2.0","id":8,"method":"ping"}\n')
     reader.feed_eof()
-    written: list[bytes] = []
+    written: list[str] = []
     await serve_lines(server, reader, written.append)
     messages = [json.loads(line) for line in written]
     assert messages[0]["error"]["code"] == -32700
@@ -419,7 +419,10 @@ async def _fake_daemon(handler: Any) -> tuple[TestClient[web.Request, web.Applic
 
 
 async def test_a_daemon_that_is_not_running_means_nothing_was_sent() -> None:
-    fake, url = await _fake_daemon(lambda _r: web.Response())
+    async def ok(_request: web.Request) -> web.Response:
+        return web.Response()
+
+    fake, url = await _fake_daemon(ok)
     await fake.close()  # the port is now closed
     server = _mcp(url)
     try:
