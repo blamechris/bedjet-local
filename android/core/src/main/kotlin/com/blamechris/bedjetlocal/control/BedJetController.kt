@@ -8,6 +8,7 @@ import com.blamechris.bedjetlocal.service.StatusReader
 import com.blamechris.bedjetlocal.service.WriteGate
 import com.blamechris.bedjetlocal.transport.Transport
 import com.blamechris.bedjetlocal.transport.TransportException
+import com.blamechris.bedjetlocal.transport.releaseLinkLost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -258,17 +259,18 @@ class BedJetController(
             }
             _snapshot.update { it.copy(link = LinkState.CONNECTING, linkMessage = message) }
             val lost = CompletableDeferred<Unit>()
+            val onLost: () -> Unit = { lost.complete(Unit) }
             val reader = StatusReader(transport, scope, nowMs)
             try {
-                transport.onLinkLost = { lost.complete(Unit) }
+                transport.onLinkLost = onLost
                 withTimeout(CONNECT_TIMEOUT_MS) { transport.connect(address) }
                 reader.start()
             } catch (e: Exception) {
                 if (e is CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) {
-                    release(reader)
+                    release(reader, onLost)
                     throw e
                 }
-                release(reader)
+                release(reader, onLost)
                 _snapshot.update {
                     it.copy(
                         link = LinkState.UNREACHABLE,
@@ -302,15 +304,16 @@ class BedJetController(
                 commander.retire()
                 session.value = null
                 forward.cancel()
-                release(reader)
+                release(reader, onLost)
             }
             // A link that drops as soon as it opens must not spin connect/drop at full speed.
             delay(REOPEN_DELAY_MS)
         }
     }
 
-    private suspend fun release(reader: StatusReader) = withContext(NonCancellable) {
-        transport.onLinkLost = null
+    private suspend fun release(reader: StatusReader, onLost: () -> Unit) = withContext(NonCancellable) {
+        // Only this loop's own handler: a handler set since by someone else is not cleared.
+        transport.releaseLinkLost(onLost)
         // Bounded: a wedged radio must not make leaving the screen hang.
         try {
             withTimeoutOrNull(RELEASE_TIMEOUT_MS) { reader.stop() }

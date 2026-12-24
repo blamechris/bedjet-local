@@ -517,6 +517,20 @@ class ControllerTest {
     }
 
     @Test
+    fun `leaving the screen clears the controller's own link-lost handler and no one else's`() = runTest {
+        val rig = rig(running = StatusMode.COOL).connected()
+        assertNotNull(rig.bed.onLinkLost)
+        rig.controller.stop()
+        assertNull("its own handler is given up", rig.bed.onLinkLost)
+
+        rig.connected()
+        val theirs: () -> Unit = {}
+        rig.bed.onLinkLost = theirs
+        rig.controller.stop()
+        assertTrue("a handler set by someone else meanwhile is left alone", rig.bed.onLinkLost === theirs)
+    }
+
+    @Test
     fun `a preset stops when the bed does not confirm a step`() = runTest {
         val rig = rig().connected()
         rig.bed.ignoreCommands = true

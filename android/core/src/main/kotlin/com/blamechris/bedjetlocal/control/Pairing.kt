@@ -3,6 +3,7 @@ package com.blamechris.bedjetlocal.control
 import com.blamechris.bedjetlocal.device.BedJetState
 import com.blamechris.bedjetlocal.service.StatusReader
 import com.blamechris.bedjetlocal.transport.ReadOnlyTransport
+import com.blamechris.bedjetlocal.transport.releaseLinkLost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -72,9 +73,10 @@ class PairingInspector(
         job = scope.launch {
             _state.value = PairingState.Connecting(address)
             val reader = StatusReader(transport, scope, nowMs)
+            val onLost: () -> Unit = { scope.launch { failed(address, "The connection dropped.") } }
             var ended: PairingState = PairingState.Idle
             try {
-                transport.onLinkLost = { scope.launch { failed(address, "The connection dropped.") } }
+                transport.onLinkLost = onLost
                 withTimeout(BedJetController.CONNECT_TIMEOUT_MS) { transport.connect(address) }
                 reader.start()
                 _state.value = PairingState.Inspecting(address, null)
@@ -96,13 +98,13 @@ class PairingInspector(
                 if (e is kotlinx.coroutines.TimeoutCancellationException) {
                     ended = PairingState.Failed(address, BedJetController.UNREACHABLE_MESSAGE)
                 } else {
-                    release(reader)
+                    release(reader, onLost)
                     throw e
                 }
             } catch (e: Exception) {
                 ended = PairingState.Failed(address, BedJetController.UNREACHABLE_MESSAGE)
             }
-            release(reader)
+            release(reader, onLost)
             if (_state.value !is PairingState.Failed) _state.value = ended
         }
     }
@@ -114,8 +116,9 @@ class PairingInspector(
         }
     }
 
-    private suspend fun release(reader: StatusReader) = withContext(NonCancellable) {
-        transport.onLinkLost = null
+    private suspend fun release(reader: StatusReader, onLost: () -> Unit) = withContext(NonCancellable) {
+        // Only this inspection's own handler: the controller's is never cleared from here.
+        transport.releaseLinkLost(onLost)
         try {
             withTimeoutOrNull(BedJetController.RELEASE_TIMEOUT_MS) { reader.stop() }
         } catch (_: Exception) {

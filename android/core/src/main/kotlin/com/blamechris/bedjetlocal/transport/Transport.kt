@@ -28,8 +28,25 @@ interface ReadOnlyTransport {
 
     suspend fun unsubscribe(characteristic: String)
 
-    /** Called (on any thread) when an established link is lost without [disconnect]. */
+    /**
+     * Called (on any thread) when an established link is lost without [disconnect].
+     *
+     * One slot, shared by every user of this transport (the controller and the pairing
+     * inspector). A user sets its own handler when it opens the link, and gives the slot up
+     * with [releaseLinkLost], never by writing null: that way one user's release cannot
+     * silence a handler another user has set since.
+     */
     var onLinkLost: (() -> Unit)?
+}
+
+/**
+ * Give up the [ReadOnlyTransport.onLinkLost] slot, but only if it still holds [mine], the
+ * handler this caller set. If another user has set its own handler since, that handler is
+ * left alone. Users of the slot run on one thread, so the check and the clear cannot be split
+ * by another user's write.
+ */
+fun ReadOnlyTransport.releaseLinkLost(mine: () -> Unit) {
+    if (onLinkLost === mine) onLinkLost = null
 }
 
 /**
