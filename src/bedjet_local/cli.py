@@ -45,7 +45,7 @@ from .service.commander import (
 )
 from .service.reader import StatusReader
 from .service.session import DeviceSession
-from .transport.base import DiscoveredDevice
+from .transport.base import DiscoveredDevice, Transport
 from .transport.ble import BleakTransport, scan
 
 log = logging.getLogger("bedjet")
@@ -650,7 +650,14 @@ async def cmd_serve(args: argparse.Namespace) -> int:
     must always be able to get their own heater back without killing a process they may not
     know how to find.
     """
-    _check_ownership(args)
+    simulate = args.simulate
+    if simulate:
+        print("SIMULATOR: no Bluetooth, no BedJet. Commands change an in-memory model only.\n")
+    elif args.address is None:
+        print("⛔ give the BedJet's address, or --simulate to try the UI with no device.")
+        return 2
+    else:
+        _check_ownership(args)
     try:
         from .api import BedJetAPI
         from .integrations.http_ws import ConfigurationRefused, ServerConfig, serve
@@ -670,10 +677,15 @@ async def cmd_serve(args: argparse.Namespace) -> int:
         print(f"\n⛔ {exc}")
         return 1
 
-    transport = BleakTransport()
+    if simulate:
+        from .transport.sim import SimulatedTransport
+
+        transport: Transport = SimulatedTransport()
+    else:
+        transport = BleakTransport()
     session = DeviceSession(
         transport,
-        args.address,
+        args.address or "simulator",
         connect_timeout=args.timeout,
         settle_timeout=args.settle,
         poll_interval=args.poll,
@@ -685,6 +697,7 @@ async def cmd_serve(args: argparse.Namespace) -> int:
     print(f"\nServing http://{config.host}:{config.port}/api/v1")
     print(f"  auth:  {'Authorization: Bearer <token>' if token else 'none (loopback only)'}")
     print("  state: GET /api/v1/state · live: GET /api/v1/ws")
+    print(f"  phone: open http://<this computer's LAN address>:{config.port}/ in a browser")
     print(
         "\n⚠️  This process holds the BedJet's only BLE slot. The vendor app cannot "
         "connect while\n    it runs. To hand the device back for five minutes:\n"
@@ -953,7 +966,13 @@ def build_parser() -> argparse.ArgumentParser:
         "as it runs, so the vendor app cannot connect meanwhile — use POST "
         "/api/v1/link/yield to hand the device back temporarily.",
     )
-    p_serve.add_argument("address")
+    p_serve.add_argument("address", nargs="?", help="BedJet address (omit with --simulate)")
+    p_serve.add_argument(
+        "--simulate",
+        action="store_true",
+        help="serve an in-memory BedJet instead of connecting to one. Safe: opens no "
+        "Bluetooth and can warm nothing.",
+    )
     p_serve.add_argument(
         "--host",
         default="127.0.0.1",

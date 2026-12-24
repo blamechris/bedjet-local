@@ -47,6 +47,7 @@ from ..api import (
     Unverified,
     agent_contract,
 )
+from .web_ui import handle_icon, handle_manifest, handle_page
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +56,12 @@ log = logging.getLogger(__name__)
 LOOPBACK_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
 
 API_PREFIX = "/api/v1"
+
+#: Served without the token: the liveness probe, and the static phone page, which carries no
+#: state and no secret (the page asks the person for the token and keeps it in the browser).
+PUBLIC_PATHS = frozenset(
+    {"/healthz", "/", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"}
+)
 
 #: How the API's three failure modes leave this transport. One mapping, used both to
 #: translate the exceptions in ``guard`` and to describe itself in the served contract —
@@ -160,6 +167,16 @@ def host_is_permitted(header: str, config: ServerConfig) -> bool:
     return hostname.lower() in permitted
 
 
+def _is_same_origin(origin: str, host: str) -> bool:
+    """Whether ``Origin`` is exactly this server's own http origin (ADR-0007).
+
+    The server speaks plain http, so the only origin that is "us" is ``http://<Host>``,
+    compared exactly. ``Origin: null``, other schemes, other ports and other names all fail.
+    The ``Host`` was already checked by the caller, and a rebound name fails that check.
+    """
+    return bool(host) and origin.lower() == f"http://{host}".lower()
+
+
 def _json(payload: dict[str, Any], status: int = 200) -> web.Response:
     return web.json_response(payload, status=status)
 
@@ -190,16 +207,20 @@ async def guard(
                 f"name, add it to allowed_hosts.",
                 403,
             )
-        if "Origin" in request.headers:
-            # Only browsers send Origin. No browser has business commanding this heater,
-            # and a page that tries is the rebinding attack arriving from the other side.
+        origin = request.headers.get("Origin")
+        if origin is not None and not _is_same_origin(origin, host):
+            # A browser on some other origin: the rebinding attack arriving from the other
+            # side, or a page that has no business commanding this heater. Only the page
+            # this server itself serves (ADR-0007) is the same origin, and it must still
+            # present the token below.
             return _error(
                 "forbidden",
-                "requests carrying an Origin header are refused: this is a local machine "
-                "API, not a web origin. Use a client that is not a browser.",
+                "requests carrying a foreign Origin header are refused: this is a local "
+                "machine API. Use the page this server serves, or a client that is not a "
+                "browser.",
                 403,
             )
-        if config.token is not None:
+        if config.token is not None and request.path not in PUBLIC_PATHS:
             supplied = request.headers.get("Authorization", "")
             prefix = "Bearer "
             token = supplied[len(prefix) :] if supplied.startswith(prefix) else ""
@@ -487,6 +508,10 @@ def build_app(api: BedJetAPI, config: ServerConfig | None = None) -> web.Applica
     app[_SOCKETS_KEY] = set()
 
     app.add_routes([web.route(method, path, handler) for _, method, path, handler in ROUTES])
+    # The phone page is not an API operation, so it is not in ROUTES or the contract.
+    app.router.add_get("/", handle_page)
+    app.router.add_get("/manifest.webmanifest", handle_manifest)
+    app.router.add_get(r"/icon-{size:192|512}.png", handle_icon)
     app.on_shutdown.append(_close_sockets)
     return app
 
