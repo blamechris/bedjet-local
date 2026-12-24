@@ -156,6 +156,63 @@ def test_tracked_peers_are_bounded() -> None:
     assert list(watch._refusals) == ["10.0.0.7", "10.0.0.8", "10.0.0.9"]
 
 
+def test_the_window_boundary_is_inclusive_and_so_is_the_cooldown(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = _Clock()
+    watch = UnauthorizedWatch(clock, threshold=5, window_s=60)
+    for _ in range(4):
+        watch.refused("100.64.0.7")
+        clock.now += 15
+    assert watch.refused("100.64.0.7")  # five refusals spanning exactly 60 s
+
+    burst = UnauthorizedWatch(clock, threshold=5, window_s=60)
+    start = clock.now
+    assert [burst.refused("100.64.0.9") for _ in range(5)] == [False] * 4 + [True]
+    clock.now = start + 59.999
+    assert not burst.refused("100.64.0.9")  # in the window, but still inside the cooldown
+    clock.now = start + 60
+    assert burst.refused("100.64.0.9")  # exactly one window after the last warning
+
+    late = UnauthorizedWatch(_Clock(), threshold=5, window_s=60)
+    for _ in range(4):
+        late.refused("100.64.0.8")
+        late._clock.now += 15.001  # type: ignore[attr-defined]
+    assert not late.refused("100.64.0.8")  # five refusals spanning just over 60 s
+    assert len(_warnings(caplog)) == 3
+
+
+def test_quiet_peers_are_pruned_and_evicted_peers_lose_their_cooldown() -> None:
+    clock = _Clock()
+    watch = UnauthorizedWatch(clock, threshold=2, window_s=60, max_peers=3)
+    watch.refused("10.0.0.1")
+    assert watch.refused("10.0.0.1")  # warned, so it has a cooldown
+    clock.now += 61
+    watch.refused("10.0.0.2")  # the first peer has gone quiet: pruned on the way in
+    assert list(watch._refusals) == ["10.0.0.2"]
+    assert "10.0.0.1" not in watch._warned_at
+    watch.refused("10.0.0.3")
+    watch.refused("10.0.0.4")
+    watch.refused("10.0.0.5")  # full of live peers: the least recently refused goes
+    assert list(watch._refusals) == ["10.0.0.3", "10.0.0.4", "10.0.0.5"]
+
+
+async def test_a_failing_observer_does_not_change_the_401(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(self: UnauthorizedWatch, peer: str | None) -> bool:
+        raise RuntimeError("log handler is broken")
+
+    monkeypatch.setattr(UnauthorizedWatch, "refused", broken)
+    transport = MockTransport()
+    client, session = await _client(transport, config=ServerConfig(token=TOKEN))
+    try:
+        response = await client.get("/api/v1/state", headers={"Authorization": "Bearer wrong"})
+        assert response.status == 401
+        assert (await response.json())["error"] == "unauthorized"
+    finally:
+        await client.close()
+        await session.stop()
+
+
 async def test_repeated_wrong_tokens_are_logged_without_the_value_and_lock_nobody_out(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

@@ -102,7 +102,9 @@ class UnauthorizedWatch:
     The warning names the peer address and the count, never anything the peer supplied. Behind
     a local proxy the peer is the proxy (often 127.0.0.1); a forwarded-for header is not used,
     because the peer sets it. Memory is bounded: at most ``threshold`` timestamps per peer and
-    at most ``max_peers`` peers, the quietest dropped first.
+    at most ``max_peers`` peers, the least recently refused dropped first. A peer dropped that
+    way loses its count and its cooldown, so under a flood of more than ``max_peers`` distinct
+    peers a peer may be warned about again sooner, or counted afresh. That only affects the log.
     """
 
     THRESHOLD = 20
@@ -153,13 +155,16 @@ class UnauthorizedWatch:
         return True
 
     def _make_room(self, now: float) -> None:
-        if len(self._refusals) < self._max_peers:
-            return
-        for key in [k for k, t in self._refusals.items() if now - t[-1] > self._window_s]:
-            del self._refusals[key]
-            self._warned_at.pop(key, None)
-        while len(self._refusals) >= self._max_peers:
+        """Drop peers from the least recently refused end until there is room for one more.
+
+        The dict is ordered by most recent refusal, so expired peers are all at the front and
+        the walk stops at the first one still inside the window (or once there is room).
+        """
+        while self._refusals:
             oldest = next(iter(self._refusals))
+            expired = now - self._refusals[oldest][-1] > self._window_s
+            if not expired and len(self._refusals) < self._max_peers:
+                return
             del self._refusals[oldest]
             self._warned_at.pop(oldest, None)
 
@@ -378,8 +383,11 @@ async def guard(
             if not secrets.compare_digest(
                 token.encode("utf-8", "surrogateescape"), config.token.encode()
             ):
-                # Logged (rate-limited), never throttled: see UnauthorizedWatch.
-                request.app[_REFUSALS_KEY].refused(request.remote)
+                # Logged (rate-limited), never throttled: see UnauthorizedWatch. It is only an
+                # observer, so a failure in it (a broken log handler, say) must not turn this
+                # 401 into a 500.
+                with contextlib.suppress(Exception):
+                    request.app[_REFUSALS_KEY].refused(request.remote)
                 return _error(
                     "unauthorized",
                     "supply the token as `Authorization: Bearer <token>`. It is not "
