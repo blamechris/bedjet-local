@@ -60,6 +60,9 @@ class FakeBedJet(
     /** [write] never returns: a wedged radio. */
     var hangWrites = false
 
+    /** How long a write's GATT operation takes before it completes. A slow radio, for timing tests. */
+    var writeDelayMs = GATT_DELAY_MS
+
     /** No notifications are sent while true. */
     var silent = false
 
@@ -73,6 +76,10 @@ class FakeBedJet(
     val writes = mutableListOf<ByteArray>()
 
     var connectCount = 0
+        private set
+
+    /** Every call to [connect], including ones that failed or overlapped another. */
+    var connectAttempts = 0
         private set
 
     private var connected = false
@@ -89,6 +96,7 @@ class FakeBedJet(
     val fanPercent: Int get() = 5 + 5 * fanStep
 
     override suspend fun connect(address: String) {
+        connectAttempts++
         if (connected || connecting) throw TransportException("this transport already has a link")
         connecting = true
         try {
@@ -144,7 +152,7 @@ class FakeBedJet(
 
     override suspend fun write(characteristic: String, data: ByteArray) {
         requireConnected()
-        delay(GATT_DELAY_MS)
+        delay(writeDelayMs)
         failWrites?.let { throw TransportException(it) }
         if (cancelWrites) throw kotlinx.coroutines.CancellationException("the pending write was cancelled")
         if (hangWrites) kotlinx.coroutines.awaitCancellation()

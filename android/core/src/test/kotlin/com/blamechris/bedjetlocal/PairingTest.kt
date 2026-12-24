@@ -121,4 +121,15 @@ class PairingTest {
         assertFalse(rig.inspector.confirmMine())
         assertNull(rig.store.registeredAddress())
     }
+
+    @Test
+    fun `a finished pairing goes back to idle when the unit is forgotten`() = runTest {
+        val rig = rig()
+        rig.showingAReading()
+        assertTrue(rig.inspector.confirmMine())
+        assertTrue(rig.inspector.state.value is PairingState.Registered)
+        rig.store.forget()
+        rig.inspector.forgotten()
+        assertEquals(PairingState.Idle, rig.inspector.state.value)
+    }
 }

@@ -103,8 +103,8 @@ fun SettingsScreen(
                         onClick = {
                             confirmForget = false
                             graph.scope.launch {
+                                // Also resets the pairing screen (PairingInspector.forgotten).
                                 graph.controller.forgetDevice()
-                                graph.pairing.cancel()
                                 onBack()
                             }
                         },

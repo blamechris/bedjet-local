@@ -140,6 +140,16 @@ class PairingInspector(
         return true
     }
 
+    /**
+     * The registered unit has been forgotten ([BedJetController.forgetDevice] calls this). A
+     * pairing that ended in [PairingState.Registered] no longer describes anything, so the
+     * next visit to the pairing screen starts from a scan. An inspection still running is
+     * left alone (none can start while a unit is registered).
+     */
+    fun forgotten() {
+        if (job?.isActive != true) _state.value = PairingState.Idle
+    }
+
     /** Not mine, or changed my mind: release the candidate without recording anything. */
     suspend fun cancel() {
         job?.cancelAndJoin()
