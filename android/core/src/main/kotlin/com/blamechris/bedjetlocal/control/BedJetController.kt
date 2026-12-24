@@ -8,6 +8,7 @@ import com.blamechris.bedjetlocal.service.StatusReader
 import com.blamechris.bedjetlocal.service.WriteGate
 import com.blamechris.bedjetlocal.transport.Transport
 import com.blamechris.bedjetlocal.transport.TransportException
+import com.blamechris.bedjetlocal.transport.releaseLinkLost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -165,8 +166,8 @@ class BedJetController(
 
     /**
      * Start a link loop once the previous one is completely gone. A cancelled loop still has
-     * its release to do (clear the link-lost handler, disconnect); a new loop that started
-     * before that finished would have its own handler cleared and its link closed under it.
+     * its release to do (give up its own link-lost handler, disconnect); a new loop that
+     * started before that finished would have its link closed under it by that disconnect.
      */
     private fun launchLoop(): Job {
         val previous = lastLoop
@@ -258,17 +259,20 @@ class BedJetController(
             }
             _snapshot.update { it.copy(link = LinkState.CONNECTING, linkMessage = message) }
             val lost = CompletableDeferred<Unit>()
+            // Kept as one value: it is released by identity (releaseLinkLost), so the same
+            // reference must be set and released.
+            val onLost: () -> Unit = { lost.complete(Unit) }
             val reader = StatusReader(transport, scope, nowMs)
             try {
-                transport.onLinkLost = { lost.complete(Unit) }
+                transport.onLinkLost = onLost
                 withTimeout(CONNECT_TIMEOUT_MS) { transport.connect(address) }
                 reader.start()
             } catch (e: Exception) {
                 if (e is CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) {
-                    release(reader)
+                    release(reader, onLost)
                     throw e
                 }
-                release(reader)
+                release(reader, onLost)
                 _snapshot.update {
                     it.copy(
                         link = LinkState.UNREACHABLE,
@@ -302,15 +306,16 @@ class BedJetController(
                 commander.retire()
                 session.value = null
                 forward.cancel()
-                release(reader)
+                release(reader, onLost)
             }
             // A link that drops as soon as it opens must not spin connect/drop at full speed.
             delay(REOPEN_DELAY_MS)
         }
     }
 
-    private suspend fun release(reader: StatusReader) = withContext(NonCancellable) {
-        transport.onLinkLost = null
+    private suspend fun release(reader: StatusReader, onLost: () -> Unit) = withContext(NonCancellable) {
+        // Only this loop's own handler: a handler set since by someone else is not cleared.
+        transport.releaseLinkLost(onLost)
         // Bounded: a wedged radio must not make leaving the screen hang.
         try {
             withTimeoutOrNull(RELEASE_TIMEOUT_MS) { reader.stop() }

@@ -7,6 +7,7 @@ import com.blamechris.bedjetlocal.protocol.StatusMode
 import com.blamechris.bedjetlocal.transport.FakeBedJet
 import com.blamechris.bedjetlocal.transport.Transport
 import com.blamechris.bedjetlocal.transport.readOnly
+import com.blamechris.bedjetlocal.transport.releaseLinkLost
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -14,7 +15,9 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -133,6 +136,54 @@ class PairingTest {
         rig.store.forget()
         rig.inspector.forgotten()
         assertEquals(PairingState.Idle, rig.inspector.state.value)
+    }
+
+    @Test
+    fun `releasing the link-lost slot clears only the caller's own handler, through the read-only view too`() = runTest {
+        val bed = FakeBedJet(backgroundScope)
+        val view = bed.readOnly()
+        val mine: () -> Unit = {}
+        val theirs: () -> Unit = {}
+
+        view.onLinkLost = mine
+        bed.onLinkLost = theirs
+        view.releaseLinkLost(mine)
+        assertSame("another user's handler is left in place", theirs, bed.onLinkLost)
+
+        bed.releaseLinkLost(theirs)
+        assertNull(bed.onLinkLost)
+
+        view.onLinkLost = mine
+        view.releaseLinkLost(mine)
+        assertNull("its own handler is cleared, set and released through the view", bed.onLinkLost)
+    }
+
+    @Test
+    fun `an inspection that ends does not clear a link-lost handler set by someone else meanwhile`() = runTest {
+        val rig = rig()
+        rig.showingAReading()
+        // Another user of the transport takes the slot while the inspection is running.
+        var theirsCalled = 0
+        val theirs: () -> Unit = { theirsCalled++ }
+        rig.bed.onLinkLost = theirs
+
+        rig.inspector.cancel()
+        assertFalse(rig.bed.isConnected)
+        assertSame("pairing's release left the other handler alone", theirs, rig.bed.onLinkLost)
+
+        // And it still hears a drop on the next link.
+        rig.bed.connect(FakeBedJet.DEFAULT_ADDRESS)
+        rig.bed.dropLink()
+        assertEquals(1, theirsCalled)
+    }
+
+    @Test
+    fun `an inspection clears its own link-lost handler when it ends`() = runTest {
+        val rig = rig()
+        rig.showingAReading()
+        assertNotNull(rig.bed.onLinkLost)
+        rig.inspector.cancel()
+        assertNull(rig.bed.onLinkLost)
     }
 
     @Test
