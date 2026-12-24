@@ -136,6 +136,10 @@ curl -X POST http://127.0.0.1:8787/api/v1/link/yield -d '{"seconds": 300}'
 
 From a phone, see [`docs/TRY-IT.md`](docs/TRY-IT.md) (a page served by the daemon, ADR-0007).
 
+There is also a native Android app in `android/` that talks to the bed over Bluetooth directly,
+with no daemon in between (ADR-0008). It has not yet run against the real unit. Getting it onto
+a phone, and the attended first run, are in [`docs/ANDROID-APP.md`](docs/ANDROID-APP.md).
+
 Full surface in [`docs/API.md`](docs/API.md); exposure and authentication decisions in
 [ADR-0004](docs/decisions/ADR-0004-exposing-the-device.md).
 
