@@ -114,8 +114,18 @@ cost is known and accepted for the first version.
    unverified until the bed confirms standby. A person pressing OFF should not be refused
    because the app has not heard a packet. With a fresh baseline that already reads standby,
    nothing is sent; "fresh" means under 2 s old and no write of ours still unconfirmed, because
-   a standby reading can predate a heat command already on its way. OFF also cancels any other command or preset in progress, and connects
-   first if the app is not connected. ❓ `01 01` sent to a unit already in standby has never
+   a standby reading can predate a heat command already on its way. The record of a write the
+   bed has not confirmed is kept across reconnects, so it survives a dropped link. OFF also
+   cancels any other command or preset in progress, and connects first if the app is not
+   connected.
+
+   **OFF does not queue behind another command** (#60). It waits only for a write that is
+   already being handed to the radio, and goes out as soon as that write's GATT operation
+   completes, without waiting for that command's confirmation window. Behind a wedged write
+   it waits at most the commander's 8 s write backstop (the Android transport gives up on an
+   operation after 5 s and drops the link; OFF is then sent on the reopened link). A command
+   that has not yet written when OFF takes the write slot can no longer write at all, so
+   nothing reaches the bed after OFF from a command OFF interrupted. ❓ `01 01` sent to a unit already in standby has never
    been observed here; upstream describes it as "off", not a toggle.
 6. **Stale is not off.** A reading older than 10 s is shown as stale with its age, and a lost
    link keeps the last reading, marked as such. Link and power are shown separately.

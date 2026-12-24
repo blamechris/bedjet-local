@@ -15,9 +15,15 @@ import kotlinx.coroutines.NonCancellable
 import java.util.Locale
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -67,6 +73,44 @@ sealed interface CommandOutcome {
 }
 
 /**
+ * What has been written to one transport and not yet confirmed, and the rule of one command
+ * write on the air at a time. It outlives a link session: the controller builds a new
+ * [Commander] on every reconnect and hands each the same gate, so a write the bed never
+ * confirmed still counts after the link comes back (an OFF pressed then is written, not
+ * skipped as "already off" on a reading that may predate that write).
+ */
+class WriteGate {
+    /** Held for exactly one write's hand-over to the radio, never for a confirmation wait. */
+    internal val lock = Mutex()
+
+    private val fields = Any()
+    private var writes = 0L
+    private var unconfirmedAtMs: Long? = null
+    private var unconfirmedWrite = 0L
+
+    /** How many writes have been handed to the radio through this gate. */
+    internal fun writeCount(): Long = synchronized(fields) { writes }
+
+    /** A write is about to be handed over. Returns its id. Call with [lock] held. */
+    internal fun begin(atMs: Long): Long = synchronized(fields) {
+        writes++
+        unconfirmedAtMs = atMs
+        unconfirmedWrite = writes
+        writes
+    }
+
+    /**
+     * The bed confirmed write [id]. Clears the unconfirmed mark only if no later write has
+     * been handed over since: an OFF written after this command is still unconfirmed.
+     */
+    internal fun confirmed(id: Long) = synchronized(fields) {
+        if (unconfirmedWrite == id) unconfirmedAtMs = null
+    }
+
+    internal fun unconfirmedSince(): Long? = synchronized(fields) { unconfirmedAtMs }
+}
+
+/**
  * The write path: the only class in `:core` that puts command bytes on the wire. Mirror of
  * `service/commander.py`, with the same loop for every command:
  *
@@ -75,10 +119,14 @@ sealed interface CommandOutcome {
  *
  * A GATT write that returns cleanly proves only that the radio accepted the bytes (RL-018).
  *
- * Two deliberate differences from Python, both in ADR-0008:
+ * Deliberate differences from Python, all in ADR-0008:
  * - [sendOff] is sent even with no baseline, and reported [CommandOutcome.Unverified] until
  *   the bed confirms. A person pressing OFF is not refused for want of a packet.
+ * - [sendOff] does not queue behind another command. It waits only for a write already being
+ *   handed to the radio (the [WriteGate]), never for that command's confirmation window. A
+ *   command that has not yet written when OFF takes the gate can no longer write at all.
  * - [setTimer] exists. `02 hh mm` is upstream-only; the controller makes its first use attended.
+ * - Target and timer refuse a heating bed unless the caller says heat was confirmed.
  */
 class Commander(
     private val transport: Transport,
@@ -87,18 +135,38 @@ class Commander(
     private val expectedAddress: String,
     private val nowMs: () -> Long,
     private val settleTimeoutMs: Long = 10_000,
+    /** Shared by every commander on this transport; see [WriteGate]. */
+    private val gate: WriteGate = WriteGate(),
 ) {
-    private val mutex = Mutex()
+    /** One non-OFF command at a time. OFF never takes it. */
+    private val commandMutex = Mutex()
+
+    /** Set when the link session this commander was built for has ended. */
+    private val retired = MutableStateFlow(false)
 
     /**
-     * When this commander last handed bytes to the radio without the bed then confirming them
-     * (unverified, or interrupted). Until it settles, a reading may still show the state from
-     * before that write, so it cannot prove "already so" and cannot bound the next command.
+     * The link session this commander was built for has ended. Nothing more is written through
+     * it, even if the transport reconnects to the same unit: its readings belong to the old
+     * session. A confirmation it is waiting for ends at once, as unverified.
      */
-    private var unconfirmedWriteAtMs: Long? = null
+    fun retire() {
+        retired.value = true
+    }
 
+    /**
+     * Until a write settles, a reading may still show the state from before that write, so it
+     * cannot prove "already so" and cannot bound the next command.
+     */
     private fun unsettledSince(): Long? =
-        unconfirmedWriteAtMs?.takeIf { nowMs() - it < UNSETTLED_MS }
+        gate.unconfirmedSince()?.takeIf { nowMs() - it < UNSETTLED_MS }
+
+    private fun linkProblem(): String? = when {
+        retired.value -> "The link this command was prepared on has ended. Nothing was sent."
+        !transport.isConnected -> "Not connected to the bed. Nothing was sent."
+        !expectedAddress.equals(transport.connectedAddress, ignoreCase = true) ->
+            "The open connection is not to the paired BedJet. Nothing was sent."
+        else -> null
+    }
 
     private suspend fun freshBaseline(timeoutMs: Long, maxAgeMs: Long): Reading? {
         // After an unconfirmed write, only a reading taken a little after it counts: the bed
@@ -112,103 +180,129 @@ class Commander(
         }
     }
 
-    /**
-     * @param build given the baseline state, returns the payload, or throws
-     *   [CommandEncodingException] / [RefusedException] to refuse. Runs before anything is sent.
-     * @param requireBaseline false only for OFF.
-     */
-    private suspend fun sendVerified(
-        description: String,
-        requireBaseline: Boolean = true,
-        satisfied: (BedJetState) -> Boolean,
-        build: (BedJetState?) -> ByteArray,
-    ): CommandOutcome = mutex.withLock {
-        if (!transport.isConnected) {
-            return CommandOutcome.Refused(description, "Not connected to the bed. Nothing was sent.")
-        }
-        if (!expectedAddress.equals(transport.connectedAddress, ignoreCase = true)) {
-            return CommandOutcome.Refused(
-                description,
-                "The open connection is not to the paired BedJet. Nothing was sent.",
-            )
-        }
-        val baseline = when {
-            requireBaseline -> freshBaseline(settleTimeoutMs, BASELINE_MAX_AGE_MS)
-            // OFF right after a write the bed has not confirmed: a "standby" reading may predate
-            // that write (heat sent, status not yet showing it). Do not look; send.
-            unsettledSince() != null -> null
-            else -> freshBaseline(OFF_BASELINE_WAIT_MS, OFF_BASELINE_MAX_AGE_MS)
-        }
-        if (baseline == null && requireBaseline) {
-            return CommandOutcome.Refused(
-                description,
-                "No status from the bed in ${settleTimeoutMs / 1000} s, so there is nothing to " +
-                    "check the command against. Nothing was sent.",
-            )
-        }
-        if (baseline != null && satisfied(baseline.state)) {
-            return CommandOutcome.AlreadySo(description)
-        }
-        val payload = try {
-            build(baseline?.state)
-        } catch (e: CommandEncodingException) {
-            return CommandOutcome.Refused(description, e.message ?: "invalid command")
-        } catch (e: RefusedException) {
-            return CommandOutcome.Refused(description, e.message ?: "refused")
-        }
+    /** A write that reached the radio, or the outcome of one that may not have. */
+    private sealed interface Handover {
+        class Sent(val id: Long, val sentHex: String, val seqAtWrite: Long) : Handover
+
+        class Failed(val outcome: CommandOutcome) : Handover
+    }
+
+    /** Hand [payload] to the radio. The caller holds [WriteGate.lock] and has checked the link. */
+    private suspend fun handOver(description: String, payload: ByteArray): Handover {
+        // A command cancelled while it waited for the gate does not write.
+        currentCoroutineContext().ensureActive()
         val sentHex = payload.toHex()
         val seqAtWrite = readings.value?.seq ?: 0L
-        // Checked again right before the write: the baseline wait above can outlast a link.
-        if (!transport.isConnected || !expectedAddress.equals(transport.connectedAddress, ignoreCase = true)) {
-            return CommandOutcome.Refused(description, "The link dropped. Nothing was sent.")
-        }
-        // Set before the write and cleared only by a confirmation, so an interrupted command
-        // leaves it set.
-        unconfirmedWriteAtMs = nowMs()
+        // Marked before the write and cleared only by a confirmation, so an interrupted
+        // command leaves it set.
+        val id = gate.begin(nowMs())
         try {
             // Not cancellable: once the bytes are handed over, we must know whether the hand-over
             // completed, so that a cancelled command is never mistaken for an unsent one.
-            // Bounded all the same: a wedged write must not hold the lock OFF is waiting for.
+            // Bounded all the same: a wedged write must not hold the gate OFF is waiting for.
             withContext(NonCancellable) {
                 withTimeout(WRITE_TIMEOUT_MS) { transport.write(Gatt.COMMAND_UUID, payload) }
             }
         } catch (e: TimeoutCancellationException) {
-            return CommandOutcome.Unverified(
-                description,
-                sentHex,
-                "The write did not complete within ${WRITE_TIMEOUT_MS / 1000} s. The command may " +
-                    "or may not have reached the bed.",
+            return Handover.Failed(
+                CommandOutcome.Unverified(
+                    description,
+                    sentHex,
+                    "The write did not complete within ${WRITE_TIMEOUT_MS / 1000} s. The command " +
+                        "may or may not have reached the bed.",
+                ),
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             // Any failure here, not only a transport one: bytes may already be on the air.
-            return CommandOutcome.Unverified(
-                description,
-                sentHex,
-                "The link failed during the write (${e.message}). The command may or may not " +
-                    "have reached the bed. Check the bed before deciding anything.",
+            return Handover.Failed(
+                CommandOutcome.Unverified(
+                    description,
+                    sentHex,
+                    "The link failed during the write (${e.message}). The command may or may not " +
+                        "have reached the bed. Check the bed before deciding anything.",
+                ),
             )
         }
+        return Handover.Sent(id, sentHex, seqAtWrite)
+    }
+
+    /** Wait, outside the gate, for the bed's own status to show what [sent] asked for. */
+    private suspend fun confirm(
+        description: String,
+        sent: Handover,
+        satisfied: (BedJetState) -> Boolean,
+    ): CommandOutcome {
+        if (sent is Handover.Failed) return sent.outcome
+        sent as Handover.Sent
         val after = withTimeoutOrNull(settleTimeoutMs) {
-            readings.filterNotNull().first { it.seq > seqAtWrite && satisfied(it.state) }
+            merge(
+                readings.filterNotNull().filter { it.seq > sent.seqAtWrite && satisfied(it.state) },
+                retired.filter { it }.map { null },
+            ).first()
         }
         if (after != null) {
-            unconfirmedWriteAtMs = null
-            return CommandOutcome.Confirmed(description, sentHex, after.state)
+            gate.confirmed(sent.id)
+            return CommandOutcome.Confirmed(description, sent.sentHex, after.state)
         }
-        return CommandOutcome.Unverified(
-            description,
-            sentHex,
+        val detail = if (retired.value) {
+            "Sent, but the link dropped before the bed confirmed it. It may or may not have obeyed."
+        } else {
             "Sent, but the bed did not confirm within ${settleTimeoutMs / 1000} s. It may or " +
-                "may not have obeyed.",
-        )
+                "may not have obeyed."
+        }
+        return CommandOutcome.Unverified(description, sent.sentHex, detail)
+    }
+
+    /**
+     * Every command but OFF.
+     *
+     * @param build given the baseline state, returns the payload, or throws
+     *   [CommandEncodingException] / [RefusedException] to refuse. Runs before anything is sent.
+     */
+    private suspend fun sendVerified(
+        description: String,
+        satisfied: (BedJetState) -> Boolean,
+        build: (BedJetState) -> ByteArray,
+    ): CommandOutcome = commandMutex.withLock {
+        linkProblem()?.let { return CommandOutcome.Refused(description, it) }
+        // Any write after this point (an OFF, above all) makes the baseline below out of date.
+        val writesBefore = gate.writeCount()
+        val baseline = freshBaseline(settleTimeoutMs, BASELINE_MAX_AGE_MS)
+            ?: return CommandOutcome.Refused(
+                description,
+                "No status from the bed in ${settleTimeoutMs / 1000} s, so there is nothing to " +
+                    "check the command against. Nothing was sent.",
+            )
+        if (satisfied(baseline.state)) return CommandOutcome.AlreadySo(description)
+        val payload = try {
+            build(baseline.state)
+        } catch (e: CommandEncodingException) {
+            return CommandOutcome.Refused(description, e.message ?: "invalid command")
+        } catch (e: RefusedException) {
+            return CommandOutcome.Refused(description, e.message ?: "refused")
+        }
+        val sent = gate.lock.withLock {
+            if (gate.writeCount() != writesBefore) {
+                return CommandOutcome.Refused(
+                    description,
+                    "Another command reached the bed while this one was being prepared. Nothing was sent.",
+                )
+            }
+            // Checked again right before the write: the baseline wait above can outlast a link.
+            if (linkProblem() != null) {
+                return CommandOutcome.Refused(description, "The link dropped. Nothing was sent.")
+            }
+            handOver(description, payload)
+        }
+        confirm(description, sent, satisfied)
     }
 
     private class RefusedException(message: String) : Exception(message)
 
-    private fun requireRunning(state: BedJetState?, what: String): BedJetState {
-        if (state == null || state.power != Power.ON) {
+    private fun requireRunning(state: BedJetState, what: String): BedJetState {
+        if (state.power != Power.ON) {
             throw RefusedException(
                 "The bed is not running, so a $what change could not be confirmed. Start a mode first.",
             )
@@ -216,13 +310,49 @@ class Commander(
         return state
     }
 
-    /** `01 01`. The one command sent without a baseline; see the class comment. */
-    suspend fun sendOff(): CommandOutcome = sendVerified(
-        description = "off",
-        requireBaseline = false,
-        satisfied = { it.mode == StatusMode.STANDBY },
-        build = { Encode.turnOff() },
-    )
+    /**
+     * A target or a timer sent to a bed that is heating changes how hot or how long it heats
+     * (a timer can lift heat's 30 minute default session to 12 hours). The controller asks the
+     * person first; this is the same rule, decided on the baseline the write is checked
+     * against rather than on the screen's older snapshot.
+     */
+    private fun requireHeatConfirmed(state: BedJetState, what: String, heatConfirmed: Boolean) {
+        if (!heatConfirmed && state.mode in HEATING) {
+            throw RefusedException(
+                "The bed is heating, and a $what change while it heats needs the heat " +
+                    "confirmation. Nothing was sent.",
+            )
+        }
+    }
+
+    /**
+     * `01 01`. The one command sent without a baseline; see the class comment.
+     *
+     * It does not wait for another command to finish, only for the [WriteGate]: at most one
+     * write's hand-over to the radio (bounded by [WRITE_TIMEOUT_MS]). With the gate held, it
+     * decides whether to send, so no command can write between that decision and OFF's own
+     * write. Right after a write the bed has not confirmed, it always writes.
+     */
+    suspend fun sendOff(): CommandOutcome {
+        val description = "off"
+        val satisfied: (BedJetState) -> Boolean = { it.mode == StatusMode.STANDBY }
+        val sent = gate.lock.withLock {
+            linkProblem()?.let { return CommandOutcome.Refused(description, it) }
+            // Right after a write the bed has not confirmed, a "standby" reading may predate
+            // that write (heat sent, status not yet showing it). Do not look; send.
+            val baseline = if (unsettledSince() != null) {
+                null
+            } else {
+                freshBaseline(OFF_BASELINE_WAIT_MS, OFF_BASELINE_MAX_AGE_MS)
+            }
+            if (baseline != null && satisfied(baseline.state)) return CommandOutcome.AlreadySo(description)
+            if (linkProblem() != null) {
+                return CommandOutcome.Refused(description, "The link dropped. Nothing was sent.")
+            }
+            handOver(description, Encode.turnOff())
+        }
+        return confirm(description, sent, satisfied)
+    }
 
     /** `01 <mode>`. Only [UNLOCKED_MODES] can be sent; turbo and extended heat are refused here. */
     suspend fun setMode(mode: CommandMode): CommandOutcome {
@@ -242,8 +372,11 @@ class Commander(
         )
     }
 
-    /** `03 <temp>`, bounded by the range the bed reports for its current mode. Never clamps. */
-    suspend fun setTemperature(celsius: Double): CommandOutcome {
+    /**
+     * `03 <temp>`, bounded by the range the bed reports for its current mode. Never clamps.
+     * Refused on a heating bed unless [heatConfirmed].
+     */
+    suspend fun setTemperature(celsius: Double, heatConfirmed: Boolean = false): CommandOutcome {
         val snapped = try {
             Encode.snapTargetC(celsius)
         } catch (e: CommandEncodingException) {
@@ -255,6 +388,7 @@ class Commander(
             satisfied = { it.power == Power.ON && it.targetTempC == snapped },
             build = { state ->
                 val running = requireRunning(state, "target")
+                requireHeatConfirmed(running, "target", heatConfirmed)
                 Encode.setTemperature(snapped, running.minTargetC, running.maxTargetC)
             },
         )
@@ -281,8 +415,9 @@ class Commander(
     /**
      * `02 hh mm`: set the remaining run time, within the maximum the bed reports for its
      * current mode. Confirmed when the bed's countdown reads at or just under the request.
+     * Refused on a heating bed unless [heatConfirmed].
      */
-    suspend fun setTimer(hours: Int, minutes: Int): CommandOutcome {
+    suspend fun setTimer(hours: Int, minutes: Int, heatConfirmed: Boolean = false): CommandOutcome {
         var baselineChecked = false
         if (hours !in 0..23 || minutes !in 0..59) {
             return CommandOutcome.Refused("timer", "That is not a valid time. Nothing was sent.")
@@ -297,9 +432,14 @@ class Commander(
             satisfied = { it.power == Power.ON && it.timeRemainingS in window && baselineChecked },
             build = { state ->
                 val running = requireRunning(state, "timer")
+                requireHeatConfirmed(running, "timer", heatConfirmed)
                 if (requestedS < 60) throw RefusedException("A timer needs at least one minute.")
                 val remaining = running.timeRemainingS
-                if (remaining == null || kotlin.math.abs(remaining - requestedS) <= TIMER_AMBIGUOUS_S) {
+                    ?: throw RefusedException(
+                        "The bed did not report its countdown, so the app could not tell whether " +
+                            "it obeyed. Nothing was sent.",
+                    )
+                if (kotlin.math.abs(remaining - requestedS) <= TIMER_AMBIGUOUS_S) {
                     throw RefusedException(
                         "The bed's countdown is already within a minute of that, so the app could " +
                             "not tell whether the bed obeyed. Nothing was sent.",
@@ -324,6 +464,9 @@ class Commander(
         val UNLOCKED_MODES: Set<CommandMode> =
             setOf(CommandMode.OFF, CommandMode.COOL, CommandMode.HEAT, CommandMode.DRY)
 
+        /** Modes in which a target or timer change needs the heat confirmation. */
+        private val HEATING = setOf(StatusMode.HEAT, StatusMode.TURBO)
+
         /** Which status mode a command mode should produce: different enums (RL-014). */
         private val EXPECTED_STATUS = mapOf(
             CommandMode.COOL to StatusMode.COOL,
@@ -340,7 +483,10 @@ class Commander(
         /** OFF is only skipped as "already off" on a reading this recent; otherwise it is sent. */
         const val OFF_BASELINE_MAX_AGE_MS = 2_000L
 
-        /** Longer than any transport's own operation timeout; a backstop, not the first line. */
+        /**
+         * Longer than any transport's own operation timeout; a backstop, not the first line.
+         * Also the longest OFF waits for a write already being handed over (ADR-0008).
+         */
         const val WRITE_TIMEOUT_MS = 8_000L
 
         /** The countdown runs while we wait for confirmation; allow for it. */

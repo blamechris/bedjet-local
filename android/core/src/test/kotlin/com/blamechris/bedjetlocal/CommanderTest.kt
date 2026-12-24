@@ -5,12 +5,17 @@ import com.blamechris.bedjetlocal.protocol.StatusMode
 import com.blamechris.bedjetlocal.protocol.toHex
 import com.blamechris.bedjetlocal.service.CommandOutcome
 import com.blamechris.bedjetlocal.service.Commander
+import com.blamechris.bedjetlocal.service.Reading
 import com.blamechris.bedjetlocal.service.StatusReader
+import com.blamechris.bedjetlocal.service.WriteGate
 import com.blamechris.bedjetlocal.transport.FakeBedJet
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -31,6 +36,13 @@ class CommanderTest {
         reader.readings.filterNotNull().first()
         return Rig(bed, reader, Commander(bed, reader.readings, FakeBedJet.DEFAULT_ADDRESS, { testScheduler.currentTime }))
     }
+
+    private fun TestScope.commander(
+        rig: Rig,
+        readings: kotlinx.coroutines.flow.StateFlow<Reading?> = rig.reader.readings,
+        settleMs: Long = 10_000,
+        gate: WriteGate = WriteGate(),
+    ) = Commander(rig.bed, readings, FakeBedJet.DEFAULT_ADDRESS, { testScheduler.currentTime }, settleMs, gate)
 
     private inline fun <reified T : CommandOutcome> expect(outcome: CommandOutcome): T {
         assertTrue("expected ${T::class.simpleName}, got $outcome", outcome is T)
@@ -187,8 +199,8 @@ class CommanderTest {
         val rig = rig(StatusMode.COOL)
         expect<CommandOutcome.Refused>(rig.commander.setTemperature(30.0))
         expect<CommandOutcome.Confirmed>(rig.commander.setMode(CommandMode.HEAT))
-        expect<CommandOutcome.Confirmed>(rig.commander.setTemperature(30.0))
-        expect<CommandOutcome.Refused>(rig.commander.setTemperature(41.0))
+        expect<CommandOutcome.Confirmed>(rig.commander.setTemperature(30.0, heatConfirmed = true))
+        expect<CommandOutcome.Refused>(rig.commander.setTemperature(41.0, heatConfirmed = true))
     }
 
     @Test
@@ -280,6 +292,208 @@ class CommanderTest {
     fun `a timer the bed ignores is unverified`() = runTest {
         val rig = rig(StatusMode.HEAT)
         rig.bed.ignoreCommands = true
-        expect<CommandOutcome.Unverified>(rig.commander.setTimer(2, 0))
+        expect<CommandOutcome.Unverified>(rig.commander.setTimer(2, 0, heatConfirmed = true))
+    }
+
+    // ── OFF pre-empts: it waits for a write on the air, never for a confirmation window ──
+
+    @Test
+    fun `OFF is written as soon as the write ahead of it completes, not after that command's confirmation window`() = runTest {
+        val rig = rig(StatusMode.COOL)
+        rig.bed.ignoreCommands = true // the fan command would wait out its whole 10 s window
+        rig.bed.writeDelayMs = 3_000 // and its write is slow to complete
+        val fan = async { rig.commander.setFanPercent(80) }
+        advanceTimeBy(1_000) // the fan write is on the air
+        val off = async { rig.commander.sendOff() }
+        rig.bed.writeDelayMs = FakeBedJet.GATT_DELAY_MS
+
+        advanceTimeBy(1_990) // t = 2.99 s
+        assertTrue("OFF does not jump a write already on the air", rig.sent.isEmpty())
+        advanceTimeBy(20) // t = 3.01 s: the fan write has completed
+        assertEquals(listOf("07 0f"), rig.sent)
+        rig.bed.ignoreCommands = false
+        advanceTimeBy(FakeBedJet.GATT_DELAY_MS + 10)
+        assertEquals("OFF went straight after it", listOf("07 0f", "01 01"), rig.sent)
+
+        val offOutcome = expect<CommandOutcome.Confirmed>(off.await())
+        assertEquals("off", offOutcome.description)
+        assertTrue("OFF was confirmed well inside the fan's window", testScheduler.currentTime < 5_000)
+        expect<CommandOutcome.Unverified>(fan.await())
+        assertEquals(StatusMode.STANDBY, rig.bed.mode)
+    }
+
+    @Test
+    fun `B1 holds when OFF pre-empts - behind an unconfirmed write, OFF is written on a fresh standby reading`() = runTest {
+        val rig = rig() // standby, and fresh readings keep saying so
+        rig.bed.ignoreCommands = true // the heat write is handed over and never shows
+        rig.bed.writeDelayMs = 3_000
+        val heat = async { rig.commander.setMode(CommandMode.HEAT) }
+        advanceTimeBy(1_000)
+        val off = async { rig.commander.sendOff() }
+        rig.bed.writeDelayMs = FakeBedJet.GATT_DELAY_MS
+        advanceTimeBy(2_000 + FakeBedJet.GATT_DELAY_MS + 20)
+        assertEquals(listOf("01 03", "01 01"), rig.sent)
+        val outcome = off.await()
+        assertTrue("never 'already off' behind a write the bed has not confirmed: $outcome", outcome !is CommandOutcome.AlreadySo)
+        expect<CommandOutcome.Unverified>(heat.await())
+    }
+
+    @Test
+    fun `behind a wedged write, OFF waits no longer than the write backstop`() = runTest {
+        val rig = rig(StatusMode.COOL)
+        rig.bed.hangWrites = true
+        val fan = async { rig.commander.setFanPercent(80) }
+        advanceTimeBy(1_000) // the fan write is wedged
+        val off = async { rig.commander.sendOff() }
+        runCurrent()
+        rig.bed.hangWrites = false // the radio recovers; the wedged write is abandoned at its timeout
+        advanceTimeBy(Commander.WRITE_TIMEOUT_MS - 1_000 - 10)
+        assertTrue(rig.sent.isEmpty())
+        advanceTimeBy(10 + FakeBedJet.GATT_DELAY_MS + 10)
+        assertEquals(listOf("01 01"), rig.sent)
+        expect<CommandOutcome.Unverified>(fan.await())
+        expect<CommandOutcome.Confirmed>(off.await())
+    }
+
+    @Test
+    fun `a command that has not written when OFF takes the gate never writes`() = runTest {
+        val rig = rig(StatusMode.COOL)
+        rig.bed.silent = true
+        advanceTimeBy(Commander.BASELINE_MAX_AGE_MS + 1_000) // no fresh baseline for anyone
+        val heat = async { rig.commander.setMode(CommandMode.HEAT) } // waiting for a baseline
+        advanceTimeBy(500)
+        val off = async { rig.commander.sendOff() } // waits briefly for one, then sends without
+        advanceTimeBy(Commander.OFF_BASELINE_WAIT_MS + FakeBedJet.GATT_DELAY_MS + 20)
+        assertEquals(listOf("01 01"), rig.sent)
+        rig.bed.silent = false // status resumes, and the heat command now gets its baseline
+        expect<CommandOutcome.Confirmed>(off.await())
+        val refused = expect<CommandOutcome.Refused>(heat.await())
+        assertTrue(refused.reason, refused.reason.contains("Another command reached the bed"))
+        assertEquals("heat is never written after OFF", listOf("01 01"), rig.sent)
+        assertEquals(StatusMode.STANDBY, rig.bed.mode)
+    }
+
+    @Test
+    fun `an unconfirmed write outlives the link session - OFF on the next commander is still written`() = runTest {
+        val rig = rig() // standby
+        val gate = WriteGate()
+        rig.bed.ignoreCommands = true
+        val first = commander(rig, settleMs = 1_000, gate = gate)
+        expect<CommandOutcome.Unverified>(first.setMode(CommandMode.HEAT))
+        first.retire() // the link session ends; the controller builds a new commander
+        rig.bed.ignoreCommands = false
+        val next = commander(rig, gate = gate)
+        expect<CommandOutcome.Confirmed>(next.sendOff())
+        assertEquals(listOf("01 03", "01 01"), rig.sent)
+        // Without the shared gate the new commander would have taken the reading at its word.
+        expect<CommandOutcome.AlreadySo>(commander(rig).sendOff())
+    }
+
+    @Test
+    fun `a retired commander writes nothing, OFF included`() = runTest {
+        val rig = rig(StatusMode.COOL)
+        rig.commander.retire()
+        expect<CommandOutcome.Refused>(rig.commander.setFanPercent(80))
+        expect<CommandOutcome.Refused>(rig.commander.sendOff())
+        assertTrue(rig.sent.isEmpty())
+    }
+
+    @Test
+    fun `a confirmation wait ends as unverified when the link session ends`() = runTest {
+        val rig = rig(StatusMode.COOL)
+        rig.bed.ignoreCommands = true
+        val fan = async { rig.commander.setFanPercent(80) }
+        advanceTimeBy(500)
+        val retiredAt = testScheduler.currentTime
+        rig.commander.retire()
+        val outcome = expect<CommandOutcome.Unverified>(fan.await())
+        assertTrue(outcome.detail, outcome.detail.contains("link dropped"))
+        assertTrue("not the whole 10 s window: ${testScheduler.currentTime - retiredAt} ms", testScheduler.currentTime - retiredAt < 100)
+    }
+
+    // ── heat gate, decided on the commander's own baseline ─────────────────────────────
+
+    @Test
+    fun `target and timer on a heating bed are refused unless heat was confirmed`() = runTest {
+        val rig = rig(StatusMode.HEAT)
+        val target = expect<CommandOutcome.Refused>(rig.commander.setTemperature(30.0))
+        assertTrue(target.reason, target.reason.contains("heat confirmation"))
+        expect<CommandOutcome.Refused>(rig.commander.setTimer(2, 0))
+        assertTrue(rig.sent.isEmpty())
+        expect<CommandOutcome.Confirmed>(rig.commander.setTemperature(30.0, heatConfirmed = true))
+        expect<CommandOutcome.Confirmed>(rig.commander.setTimer(2, 0, heatConfirmed = true))
+    }
+
+    @Test
+    fun `target and timer on a bed that is not heating need no heat confirmation`() = runTest {
+        val rig = rig(StatusMode.COOL)
+        expect<CommandOutcome.Confirmed>(rig.commander.setTemperature(22.0))
+        expect<CommandOutcome.Confirmed>(rig.commander.setTimer(2, 0))
+    }
+
+    // ── timer edges ────────────────────────────────────────────────────────────────────
+
+    /** A copy of the live reading with [remainingS] as the countdown, stamped now. */
+    private fun TestScope.readingWith(rig: Rig, remainingS: Int?): MutableStateFlow<Reading?> {
+        val live = rig.reader.readings.value!!
+        return MutableStateFlow(
+            live.copy(state = live.state.copy(timeRemainingS = remainingS), atMs = testScheduler.currentTime),
+        )
+    }
+
+    @Test
+    fun `a timer is refused when the bed reports no countdown`() = runTest {
+        val rig = rig(StatusMode.COOL)
+        val outcome = expect<CommandOutcome.Refused>(commander(rig, readingWith(rig, null)).setTimer(1, 30))
+        assertTrue(outcome.reason, outcome.reason.contains("did not report its countdown"))
+        assertTrue(rig.sent.isEmpty())
+    }
+
+    @Test
+    fun `a timer within 60 s of the countdown is refused, and 61 s away is sent`() = runTest {
+        val rig = rig(StatusMode.COOL)
+        val requested = 5_400 // 1:30
+        for (remaining in listOf(requested + 60, requested - 60, requested)) {
+            expect<CommandOutcome.Refused>(commander(rig, readingWith(rig, remaining), settleMs = 500).setTimer(1, 30))
+        }
+        assertTrue(rig.sent.isEmpty())
+        for (remaining in listOf(requested + 61, requested - 61)) {
+            // The synthetic reading never moves, so these end unverified; what matters is that they are sent.
+            expect<CommandOutcome.Unverified>(commander(rig, readingWith(rig, remaining), settleMs = 500).setTimer(1, 30))
+        }
+        assertEquals(listOf("02 01 1e", "02 01 1e"), rig.sent)
+    }
+
+    // ── the settle windows ─────────────────────────────────────────────────────────────
+
+    @Test
+    fun `inside the 2 s quiet window a command waits for a later reading, and after 30 s it does not`() = runTest {
+        val rig = rig(StatusMode.COOL) // fan 50%
+        val commander = rig.commander
+        rig.bed.failWrites = "GATT error 133" // ends at once, unverified: it may have reached the bed
+        val writtenAt = testScheduler.currentTime
+        expect<CommandOutcome.Unverified>(commander.setFanPercent(80))
+        rig.bed.failWrites = null
+        assertTrue(testScheduler.currentTime < writtenAt + 500)
+        // A reading from just after that write could predate its effect, so "already 50%" is
+        // only said on a reading taken at least 2 s after the write.
+        expect<CommandOutcome.AlreadySo>(commander.setFanPercent(50))
+        assertTrue(testScheduler.currentTime >= writtenAt + Commander.POST_WRITE_QUIET_MS)
+
+        advanceTimeBy(Commander.UNSETTLED_MS)
+        val asked = testScheduler.currentTime
+        expect<CommandOutcome.AlreadySo>(commander.setFanPercent(50))
+        assertEquals("past 30 s the latest fresh reading counts at once", asked, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `a write that throws, then OFF - OFF is written, not skipped as already off`() = runTest {
+        val rig = rig() // standby, fresh
+        rig.bed.failWrites = "GATT error 133"
+        expect<CommandOutcome.Unverified>(rig.commander.setMode(CommandMode.HEAT))
+        rig.bed.failWrites = null
+        // The failed heat write may still have reached the bed.
+        expect<CommandOutcome.Confirmed>(rig.commander.sendOff())
+        assertEquals(listOf("01 01"), rig.sent)
     }
 }

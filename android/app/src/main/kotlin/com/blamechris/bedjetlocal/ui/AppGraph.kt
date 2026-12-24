@@ -56,12 +56,17 @@ class AppGraph(
             clock: Flow<Long>,
             stopGraceMs: Long = DEFAULT_STOP_GRACE_MS,
             isSimulator: Boolean = false,
-        ): AppGraph = AppGraph(
-            transport, ownership, attended,
-            BedJetController(transport, ownership, attended, scope, nowMs),
-            PairingInspector(transport, ownership, scope, nowMs),
-            scanner, settings, scope, nowMs, clock, stopGraceMs, isSimulator,
-        )
+        ): AppGraph {
+            val pairing = PairingInspector(transport, ownership, scope, nowMs)
+            return AppGraph(
+                transport, ownership, attended,
+                BedJetController(transport, ownership, attended, scope, nowMs).also {
+                    it.onForgotten = pairing::forgotten
+                },
+                pairing,
+                scanner, settings, scope, nowMs, clock, stopGraceMs, isSimulator,
+            )
+        }
     }
 }
 

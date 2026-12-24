@@ -14,6 +14,7 @@ import com.blamechris.bedjetlocal.protocol.CommandMode
 import com.blamechris.bedjetlocal.protocol.StatusMode
 import com.blamechris.bedjetlocal.protocol.toHex
 import com.blamechris.bedjetlocal.service.CommandOutcome
+import com.blamechris.bedjetlocal.service.Commander
 import com.blamechris.bedjetlocal.transport.FakeBedJet
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
@@ -327,6 +328,8 @@ class ControllerTest {
         rig.bed.ignoreCommands = false
         val pressedAt = testScheduler.currentTime
         assertEquals(Gate.Started, rig.controller.request(BedCommand.Off))
+        advanceTimeBy(FakeBedJet.GATT_DELAY_MS + 10)
+        assertEquals("OFF is on the air at once", listOf("07 13", "01 01"), rig.sent)
         val outcome = rig.outcome()
         assertTrue("got $outcome", outcome is CommandOutcome.Confirmed && outcome.description == "off")
         assertTrue("OFF did not wait for the other command", testScheduler.currentTime - pressedAt < 3_000)
@@ -533,5 +536,119 @@ class ControllerTest {
         rig.controller.start()
         advanceTimeBy(30_000)
         assertEquals(1, rig.bed.connectCount)
+    }
+
+    // ── OFF pre-empts (#60) ───────────────────────────────────────────────────────────
+
+    @Test
+    fun `OFF goes out as soon as the write in flight completes, not after that command's window`() = runTest {
+        val rig = rig(running = StatusMode.HEAT).connected()
+        rig.bed.writeDelayMs = 3_000
+        rig.bed.ignoreCommands = true
+        rig.controller.request(BedCommand.Fan(100))
+        advanceTimeBy(1_000) // the fan write is on the air
+        rig.bed.writeDelayMs = FakeBedJet.GATT_DELAY_MS
+        assertEquals(Gate.Started, rig.controller.request(BedCommand.Off))
+        runCurrent()
+        assertEquals("off", rig.now.inProgress)
+
+        advanceTimeBy(2_010) // the fan write has just completed
+        assertEquals(listOf("07 13"), rig.sent)
+        rig.bed.ignoreCommands = false
+        advanceTimeBy(FakeBedJet.GATT_DELAY_MS + 10)
+        assertEquals(listOf("07 13", "01 01"), rig.sent)
+
+        val outcome = rig.outcome()
+        assertTrue("got $outcome", outcome is CommandOutcome.Confirmed && outcome.description == "off")
+        assertTrue("confirmed within the fan's 10 s window", testScheduler.currentTime < 6_000)
+        assertEquals(StatusMode.STANDBY, rig.bed.mode)
+    }
+
+    @Test
+    fun `a write in flight that loses the link - OFF waits for the reconnect, then is written`() = runTest {
+        val rig = rig(running = StatusMode.HEAT).connected()
+        rig.bed.writeDelayMs = 3_000
+        rig.controller.request(BedCommand.Fan(100))
+        advanceTimeBy(1_000)
+        rig.controller.request(BedCommand.Off)
+        rig.bed.writeDelayMs = FakeBedJet.GATT_DELAY_MS
+        advanceTimeBy(1_000)
+        rig.bed.dropLink() // the radio gives up on the link under the fan write
+        val outcome = rig.outcome()
+        assertTrue("got $outcome", outcome is CommandOutcome.Confirmed && outcome.description == "off")
+        assertEquals(listOf("01 01"), rig.sent)
+        assertEquals("written on the reopened link", 2, rig.bed.connectCount)
+        assertEquals(StatusMode.STANDBY, rig.bed.mode)
+    }
+
+    @Test
+    fun `stop() then start() during a pending OFF keeps one link and sends one OFF`() = runTest {
+        val rig = rig(running = StatusMode.HEAT).connected()
+        rig.controller.request(BedCommand.Off)
+        val leaving = launch { rig.controller.stop() } // waits for the OFF to finish
+        runCurrent()
+        rig.controller.start() // back on screen before it has
+        leaving.join()
+        assertEquals(listOf("01 01"), rig.sent)
+        assertEquals(StatusMode.STANDBY, rig.bed.mode)
+        assertTrue("the link is kept for the screen that came back", rig.bed.isConnected)
+        advanceTimeBy(10_000)
+        assertEquals(LinkState.CONNECTED, rig.now.link)
+        assertEquals(1, rig.bed.connectCount)
+    }
+
+    @Test
+    fun `stop() then start() during the release join runs one link loop`() = runTest {
+        val rig = rig(running = StatusMode.COOL).connected()
+        val leaving = launch { rig.controller.stop() }
+        runCurrent()
+        rig.controller.start()
+        leaving.join()
+        advanceTimeBy(10_000)
+        assertEquals(LinkState.CONNECTED, rig.now.link)
+        assertEquals("one reconnect, no second loop backing off and retrying", 2, rig.bed.connectCount)
+    }
+
+    // ── other #60 follow-ups ──────────────────────────────────────────────────────────
+
+    @Test
+    fun `the commander refuses a target on a bed that started heating since the screen last looked`() = runTest {
+        val rig = rig(running = StatusMode.COOL).connected()
+        rig.bed.silent = true
+        advanceTimeBy(Commander.BASELINE_MAX_AGE_MS + 1_000) // too old for a baseline, not yet stale on screen
+        assertFalse(rig.now.isStale(testScheduler.currentTime))
+        rig.bed.presetRunning(StatusMode.HEAT) // the vendor app switched heat on
+        rig.bed.silent = false
+        assertEquals(Gate.Started, rig.controller.request(BedCommand.Target(25.0)))
+        val outcome = rig.outcome()
+        assertTrue("got $outcome", outcome is CommandOutcome.Refused && outcome.reason.contains("heat confirmation"))
+        assertTrue(rig.sent.isEmpty())
+    }
+
+    @Test
+    fun `after the registration changes, the old unit's reading is not shown`() = runTest {
+        val rig = rig(running = StatusMode.COOL).connected()
+        assertNotNull(rig.now.reading)
+        rig.controller.stop()
+        rig.ownership.register("AA:BB:CC:DD:EE:FF") // a different unit, not in range
+        rig.controller.start()
+        advanceTimeBy(1_000)
+        assertNull(rig.now.reading)
+        assertNull(rig.now.readingAtMs)
+    }
+
+    @Test
+    fun `forgetting the unit tells the pairing side`() = runTest {
+        var told = 0
+        val bed = FakeBedJet(backgroundScope)
+        val controller = BedJetController(
+            bed,
+            InMemoryOwnershipStore(FakeBedJet.DEFAULT_ADDRESS),
+            InMemoryAttendedStore(),
+            backgroundScope,
+        ) { testScheduler.currentTime }
+        controller.onForgotten = { told++ }
+        controller.forgetDevice()
+        assertEquals(1, told)
     }
 }
