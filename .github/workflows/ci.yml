@@ -19,6 +19,9 @@ env:
   # committed uv.lock, which is the hardware-verified dependency set (see CLAUDE.md).
   UV_LOCKED: "1"
 
+# ubuntu-latest floats on purpose (#51): these jobs need nothing from the image but a
+# shell and a JVM/uv installed by pinned actions, and a fixed label would only add a
+# deprecation date to track.
 jobs:
   test:
     name: Tests (no hardware)
@@ -34,7 +37,9 @@ jobs:
           # re-hashed from the downloaded artifact. setup-uv v5 has no built-in checksum
           # for this version, so without this line the binary is not verified at all.
           checksum: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
-          enable-cache: true
+          # Only main writes the uv cache; a pull request starts clean instead of sharing
+          # one with main (#51). Installs are hash-checked against uv.lock either way.
+          enable-cache: ${{ github.event_name == 'push' }}
       - run: uv sync --locked --extra dev
       - name: Unit + integration tests
         run: uv run pytest tests/unit tests/integration -v
@@ -53,7 +58,9 @@ jobs:
           # re-hashed from the downloaded artifact. setup-uv v5 has no built-in checksum
           # for this version, so without this line the binary is not verified at all.
           checksum: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
-          enable-cache: true
+          # Only main writes the uv cache; a pull request starts clean instead of sharing
+          # one with main (#51). Installs are hash-checked against uv.lock either way.
+          enable-cache: ${{ github.event_name == 'push' }}
       - run: uv sync --locked --extra dev
       - run: uv run ruff check src tests
       - run: uv run ruff format --check src tests

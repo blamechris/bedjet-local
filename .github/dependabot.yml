@@ -1,0 +1,20 @@
+# Keeps the SHA-pinned actions in .github/workflows current (#51). Dependabot opens a pull
+# request that moves the pin and its version comment together; it goes through the same
+# review and CI as any other change, and nothing merges on its own.
+#
+# Only GitHub Actions. The Python lockfile is the hardware-verified dependency set and is
+# changed deliberately (CLAUDE.md), and the Android versions in libs.versions.toml are
+# changed deliberately too, with the Gradle dependency verification metadata (#58). The
+# uv binary's version and checksum in ci.yml are inputs to setup-uv, not an action pin,
+# and are bumped by hand, together.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "ci"
