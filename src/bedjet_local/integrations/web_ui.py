@@ -161,6 +161,7 @@ PAGE = (
 #: The script and style are the only inline code, and they are allowed by hash alone.
 MANIFEST = json.dumps(
     {
+        "id": "/",
         "name": "BedJet",
         "short_name": "BedJet",
         "start_url": "/",
@@ -168,8 +169,12 @@ MANIFEST = json.dumps(
         "display": "standalone",
         "background_color": "#111111",
         "theme_color": "#111111",
+        # The same images serve as maskable icons: the background fills the square and the
+        # disc (radius 34% of the side) sits inside the maskable safe zone, a centred circle of
+        # radius 40% that a launcher's mask never cuts.
         "icons": [
-            {"src": f"/icon-{n}.png", "sizes": f"{n}x{n}", "type": "image/png", "purpose": "any"}
+            {"src": f"/icon-{n}.png", "sizes": f"{n}x{n}", "type": "image/png", "purpose": purpose}
+            for purpose in ("any", "maskable")
             for n in (192, 512)
         ],
     }
