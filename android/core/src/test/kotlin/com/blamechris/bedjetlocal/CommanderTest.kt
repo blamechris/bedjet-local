@@ -29,7 +29,7 @@ class CommanderTest {
         val reader = StatusReader(bed, backgroundScope) { testScheduler.currentTime }
         reader.start()
         reader.readings.filterNotNull().first()
-        return Rig(bed, reader, Commander(bed, reader.readings, { testScheduler.currentTime }))
+        return Rig(bed, reader, Commander(bed, reader.readings, FakeBedJet.DEFAULT_ADDRESS, { testScheduler.currentTime }))
     }
 
     private inline fun <reified T : CommandOutcome> expect(outcome: CommandOutcome): T {
@@ -140,6 +140,36 @@ class CommanderTest {
     }
 
     @Test
+    fun `a link to any address but the registered one refuses every command, OFF included`() = runTest {
+        val rig = rig(StatusMode.HEAT)
+        val wrong = Commander(rig.bed, rig.reader.readings, "AA:BB:CC:DD:EE:FF", { testScheduler.currentTime })
+        expect<CommandOutcome.Refused>(wrong.sendOff())
+        expect<CommandOutcome.Refused>(wrong.setMode(CommandMode.COOL))
+        assertTrue(rig.sent.isEmpty())
+    }
+
+    @Test
+    fun `a write that never returns ends as unverified and does not hold the lock`() = runTest {
+        val rig = rig(StatusMode.COOL)
+        rig.bed.hangWrites = true
+        val started = testScheduler.currentTime
+        expect<CommandOutcome.Unverified>(rig.commander.setFanPercent(80))
+        assertTrue(testScheduler.currentTime - started <= Commander.WRITE_TIMEOUT_MS + 1_000)
+        rig.bed.hangWrites = false
+        expect<CommandOutcome.Confirmed>(rig.commander.sendOff())
+    }
+
+    @Test
+    fun `an impossible timer is refused, never 'already so'`() = runTest {
+        val rig = rig(StatusMode.COOL)
+        expect<CommandOutcome.Confirmed>(rig.commander.setTimer(1, 30))
+        expect<CommandOutcome.Refused>(rig.commander.setTimer(0, 90)) // also 5400 s
+        expect<CommandOutcome.Refused>(rig.commander.setTimer(-1, 0))
+        expect<CommandOutcome.Refused>(rig.commander.setTimer(1_193_046, 30)) // overflows Int seconds
+        assertEquals(listOf("02 01 1e"), rig.sent)
+    }
+
+    @Test
     fun `target is bounded by the range the bed reports for its current mode, never clamped`() = runTest {
         val rig = rig(StatusMode.COOL) // cool permits 19.0-26.0 C
         expect<CommandOutcome.Refused>(rig.commander.setTemperature(30.0))
@@ -211,8 +241,36 @@ class CommanderTest {
 
         expect<CommandOutcome.Refused>(rig.commander.setTimer(12, 1))
         expect<CommandOutcome.Refused>(rig.commander.setTimer(0, 0))
-        expect<CommandOutcome.AlreadySo>(rig.commander.setTimer(1, 30))
         assertEquals(listOf("02 01 1e"), rig.sent)
+    }
+
+    @Test
+    fun `the bed's own countdown can never confirm a timer the bed ignored`() = runTest {
+        val rig = rig(StatusMode.COOL) // a fresh 10:00:00 session, counting down
+        rig.bed.ignoreCommands = true
+        // Ask for the time it already has: a discarded write would drift into "confirmed".
+        val outcome = expect<CommandOutcome.Refused>(rig.commander.setTimer(10, 0))
+        assertTrue(outcome.reason.contains("could not tell"))
+        expect<CommandOutcome.Refused>(rig.commander.setTimer(9, 59))
+        assertTrue("nothing is sent when the result could not be told apart", rig.sent.isEmpty())
+    }
+
+    @Test
+    fun `OFF straight after an unconfirmed write is sent, whatever the last reading says`() = runTest {
+        val rig = rig() // standby, and a fresh reading says so
+        rig.bed.silent = true // the bed acts on writes but we hear nothing more
+        expect<CommandOutcome.Unverified>(rig.commander.setMode(CommandMode.HEAT))
+        assertEquals(StatusMode.HEAT, rig.bed.mode)
+        rig.bed.silent = false
+        // Even with readings flowing again, and even if one still said standby, OFF is not skipped.
+        expect<CommandOutcome.Confirmed>(rig.commander.sendOff())
+        assertEquals(listOf("01 03", "01 01"), rig.sent)
+    }
+
+    @Test
+    fun `a target in standby is refused, not 'already so'`() = runTest {
+        val rig = rig() // standby shows a remembered 24.0 C
+        expect<CommandOutcome.Refused>(rig.commander.setTemperature(24.0))
     }
 
     @Test

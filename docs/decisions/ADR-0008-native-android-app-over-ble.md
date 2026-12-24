@@ -84,8 +84,12 @@ cost is known and accepted for the first version.
   **read-only, for at most 60 s**, shows what that unit reports (mode, target, fan), and asks
   whether that is his bed (RL-012's test). Only an explicit confirmation stores the address.
   No command can be sent during pairing: the pairing session has no commander.
-- Every later connection is made to the stored address only. Scan results are never
-  auto-selected, and signal strength is never used as identity.
+- Every later connection is made to the stored address only, and the store is read again
+  before each connection attempt and each command. Scan results are never auto-selected, and
+  signal strength is never used as identity.
+- Pairing and control share one transport and never overlap: pairing refuses to start while
+  a unit is registered, a transport refuses a second link, and the commander refuses to write
+  unless the open link is to the registered address.
 - ❓ This assumes the unit's address as Android sees it is stable. macOS hides the address, so
   that has never been observed (RL-009 raised rotation as a possibility). If it rotates, the
   app fails safe: it finds nothing to connect to. The attended first run checks it across a
@@ -103,11 +107,14 @@ cost is known and accepted for the first version.
 3. **Locked modes.** Turbo and extended heat cannot be sent; the refusal is in `:core`, not in
    the UI.
 4. **Heat asks first.** Starting heat, or a preset that includes heat, needs a confirmation.
+   So does a timer or a target sent while the bed is heating, or while its mode is not known
+   to be something else: a timer can lift heat's 30 minute default session to 12 hours.
 5. **OFF is one tap on every screen**, and it is the one command that differs from the Python
    commander: with no fresh trustworthy baseline it is **sent anyway** and reported as
    unverified until the bed confirms standby. A person pressing OFF should not be refused
    because the app has not heard a packet. With a fresh baseline that already reads standby,
-   nothing is sent. OFF also cancels any other command or preset in progress, and connects
+   nothing is sent; "fresh" means under 2 s old and no write of ours still unconfirmed, because
+   a standby reading can predate a heat command already on its way. OFF also cancels any other command or preset in progress, and connects
    first if the app is not connected. ❓ `01 01` sent to a unit already in standby has never
    been observed here; upstream describes it as "off", not a toggle.
 6. **Stale is not off.** A reading older than 10 s is shown as stale with its age, and a lost
@@ -115,7 +122,9 @@ cost is known and accepted for the first version.
 7. **First use of a command this unit has never been seen to obey is attended.** `01 05` (dry)
    and `02 hh mm` (timer) are 📖 upstream and untested on our unit. The app asks for an
    explicit "I am at the bed and know where the plug is" before the first send of each, verifies
-   by readback like any other command, and remembers a confirmed result. These are experiments
+   by readback like any other command, and remembers a confirmed result. A timer within a
+   minute of the bed's current countdown is refused, because the countdown alone would then
+   look like obedience. These are experiments
    under SAFETY.md: the RESEARCH-LOG entry is opened before the attended run
    (`docs/ANDROID-APP.md`). The device's M1–M3 preset buttons are unverified and are not used;
    the app's presets are sequences of verified commands, each confirmed before the next.

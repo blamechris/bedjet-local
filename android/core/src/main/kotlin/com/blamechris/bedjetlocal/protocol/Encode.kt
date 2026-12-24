@@ -7,8 +7,11 @@ class CommandEncodingException(message: String) : IllegalArgumentException(messa
  * Command encoding: builds byte arrays, sends nothing. Mirror of
  * `src/bedjet_local/protocol/encode.py`. Which modes may actually be *sent* is decided one
  * layer up, in the commander.
+ *
+ * `internal`: the app module cannot build command bytes. Its only route to the bed is the
+ * controller, which goes through the commander's locks and readback.
  */
-object Encode {
+internal object Encode {
     private const val OPCODE_BUTTON = 0x01
     private const val OPCODE_TIMER = 0x02
     private const val OPCODE_TEMPERATURE = 0x03

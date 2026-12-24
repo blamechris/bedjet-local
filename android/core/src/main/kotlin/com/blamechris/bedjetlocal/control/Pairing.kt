@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** A BedJet-looking advertisement. Signal strength is shown, and is never identity (RL-008). */
 data class Candidate(val address: String, val name: String?, val rssi: Int, val lastSeenMs: Long)
@@ -60,6 +61,12 @@ class PairingInspector(
 
     fun inspect(address: String) {
         if (job?.isActive == true) return
+        if (ownership.registeredAddress() != null) {
+            // Pairing and control share one transport and must never overlap: with a unit
+            // registered, the controller may hold the link. Forget the unit first.
+            _state.value = PairingState.Failed(address, "A BedJet is already paired. Forget it first.")
+            return
+        }
         job = scope.launch {
             _state.value = PairingState.Connecting(address)
             val reader = StatusReader(transport, scope, nowMs)
@@ -108,11 +115,11 @@ class PairingInspector(
     private suspend fun release(reader: StatusReader) = withContext(NonCancellable) {
         transport.onLinkLost = null
         try {
-            reader.stop()
+            withTimeoutOrNull(BedJetController.RELEASE_TIMEOUT_MS) { reader.stop() }
         } catch (_: Exception) {
         }
         try {
-            transport.disconnect()
+            withTimeoutOrNull(BedJetController.RELEASE_TIMEOUT_MS) { transport.disconnect() }
         } catch (_: Exception) {
         }
     }
@@ -122,9 +129,12 @@ class PairingInspector(
      * has actually reported something to compare against.
      */
     suspend fun confirmMine(): Boolean {
+        val asked = _state.value
+        if (asked !is PairingState.Inspecting || asked.reading == null) return false
+        job?.cancelAndJoin()
+        // Re-read: the time limit or a link loss may have ended the inspection during the join.
         val current = _state.value
         if (current !is PairingState.Inspecting || current.reading == null) return false
-        job?.cancelAndJoin()
         ownership.register(current.address)
         _state.value = PairingState.Registered(current.address)
         return true

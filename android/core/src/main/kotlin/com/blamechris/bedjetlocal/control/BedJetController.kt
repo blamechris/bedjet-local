@@ -13,6 +13,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.delay
+import com.blamechris.bedjetlocal.protocol.StatusMode
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -129,7 +133,7 @@ class BedJetController(
     private val scope: CoroutineScope,
     private val nowMs: () -> Long,
 ) {
-    private class Session(val reader: StatusReader, val commander: Commander)
+    private class Session(val address: String, val reader: StatusReader, val commander: Commander)
 
     private val _snapshot = MutableStateFlow(
         BedSnapshot(link = if (ownership.registeredAddress() == null) LinkState.NOT_PAIRED else LinkState.IDLE),
@@ -142,15 +146,23 @@ class BedJetController(
     private var commandJob: Job? = null
     private var commandIsOff = false
 
+    /** Whether the app is on screen, i.e. whether the link is wanted beyond one OFF. */
+    private var foreground = false
+
     /** The app came on screen: connect to the registered unit and keep trying while visible. */
     fun start() {
+        foreground = true
+        ensureLink()
+    }
+
+    private fun ensureLink() {
         if (linkJob?.isActive == true) return
         val address = ownership.registeredAddress()
         if (address == null) {
             _snapshot.update { it.copy(link = LinkState.NOT_PAIRED, linkMessage = null) }
             return
         }
-        linkJob = scope.launch { linkLoop(address) }
+        linkJob = scope.launch { linkLoop() }
     }
 
     /**
@@ -158,15 +170,28 @@ class BedJetController(
      * Mac can use it. This does not switch the bed off; it carries on in its current mode.
      */
     suspend fun stop() {
-        commandJob?.cancelAndJoin()
-        linkJob?.cancelAndJoin()
+        foreground = false
+        // An OFF already under way is allowed to finish (it is bounded by its own timeouts):
+        // pressing OFF and then locking the phone must not lose the OFF.
+        if (commandIsOff) commandJob?.join() else commandJob?.cancelAndJoin()
+        if (foreground) return // the app came back while OFF was finishing
+        releaseLink()
+        _snapshot.update { it.copy(inProgress = null) }
+    }
+
+    private suspend fun releaseLink() {
+        // Cleared before the join, so a start() during the join launches a loop this
+        // function does not then orphan.
+        val loop = linkJob
         linkJob = null
-        _snapshot.update {
-            it.copy(
-                inProgress = null,
-                link = if (ownership.registeredAddress() == null) LinkState.NOT_PAIRED else LinkState.IDLE,
-                linkMessage = null,
-            )
+        loop?.cancelAndJoin()
+        if (linkJob == null) {
+            _snapshot.update {
+                it.copy(
+                    link = if (ownership.registeredAddress() == null) LinkState.NOT_PAIRED else LinkState.IDLE,
+                    linkMessage = null,
+                )
+            }
         }
     }
 
@@ -177,10 +202,17 @@ class BedJetController(
         _snapshot.value = BedSnapshot(link = LinkState.NOT_PAIRED)
     }
 
-    private suspend fun linkLoop(address: String) {
+    private suspend fun linkLoop() {
         var backoffMs = FIRST_RETRY_MS
         var message: String? = null
         while (true) {
+            // Ownership is read before every connection, never remembered across attempts: if
+            // the registered unit was forgotten or replaced, the old address is not retried.
+            val address = ownership.registeredAddress()
+            if (address == null) {
+                _snapshot.value = BedSnapshot(link = LinkState.NOT_PAIRED)
+                return
+            }
             _snapshot.update { it.copy(link = LinkState.CONNECTING, linkMessage = message) }
             val lost = CompletableDeferred<Unit>()
             val reader = StatusReader(transport, scope, nowMs)
@@ -204,32 +236,36 @@ class BedJetController(
             }
             backoffMs = FIRST_RETRY_MS
             _snapshot.update { it.copy(link = LinkState.CONNECTED, linkMessage = null) }
-            session.value = Session(reader, Commander(transport, reader.readings, nowMs))
+            session.value = Session(address, reader, Commander(transport, reader.readings, address, nowMs))
             val forward = scope.launch {
                 reader.readings.filterNotNull().collect { reading ->
                     _snapshot.update { it.copy(reading = reading.state, readingAtMs = reading.atMs) }
                 }
             }
+            message = "The link to the bed dropped. Reconnecting. The bed carries on in whatever " +
+                "mode it was in."
             try {
                 lost.await()
+                _snapshot.update { it.copy(link = LinkState.CONNECTING, linkMessage = message) }
             } finally {
                 session.value = null
                 forward.cancel()
                 release(reader)
             }
-            message = "The link to the bed dropped. Reconnecting. The bed carries on in whatever " +
-                "mode it was in."
+            // A link that drops as soon as it opens must not spin connect/drop at full speed.
+            delay(REOPEN_DELAY_MS)
         }
     }
 
     private suspend fun release(reader: StatusReader) = withContext(NonCancellable) {
         transport.onLinkLost = null
+        // Bounded: a wedged radio must not make leaving the screen hang.
         try {
-            reader.stop()
+            withTimeoutOrNull(RELEASE_TIMEOUT_MS) { reader.stop() }
         } catch (_: Exception) {
         }
         try {
-            transport.disconnect()
+            withTimeoutOrNull(RELEASE_TIMEOUT_MS) { transport.disconnect() }
         } catch (_: Exception) {
         }
     }
@@ -252,15 +288,21 @@ class BedJetController(
             }
             return Gate.Started
         }
-        if (commandJob?.isActive == true) return Gate.Busy
-
         val mode = when (command) {
             is BedCommand.Mode -> command.mode
             is BedCommand.RunPreset -> command.preset.mode
             else -> null
         }
+        // Before the Busy check: "off" by any spelling interrupts whatever is in flight.
         if (mode == CommandMode.OFF) return request(BedCommand.Off)
+        if (commandJob?.isActive == true) return Gate.Busy
         if (mode == CommandMode.HEAT && !confirm.heat) return Gate.NeedsHeatConfirmation
+        // A timer or a target sent to a bed that is heating changes how long or how hot it
+        // heats (a timer can lift heat's 30 minute default to 12 hours), so it asks as heat
+        // does. "Not known to be in another mode" is treated as heating.
+        if ((command is BedCommand.Timer || command is BedCommand.Target) && !confirm.heat && mayBeHeating()) {
+            return Gate.NeedsHeatConfirmation
+        }
         val attendedKey = when {
             mode == CommandMode.DRY -> KEY_DRY
             command is BedCommand.Timer -> KEY_TIMER
@@ -273,7 +315,7 @@ class BedJetController(
         commandIsOff = false
         commandJob = scope.launch {
             run(label(command)) {
-                val commander = session.value?.commander
+                val commander = ownedSession()?.commander
                     ?: return@run CommandOutcome.Refused(
                         label(command),
                         "Not connected to the bed. Nothing was sent.",
@@ -283,10 +325,15 @@ class BedJetController(
                     is BedCommand.Target -> commander.setTemperature(command.celsius)
                     is BedCommand.Fan -> commander.setFanPercent(command.percent)
                     is BedCommand.Timer -> commander.setTimer(command.hours, command.minutes)
-                    is BedCommand.RunPreset -> runPreset(commander, command.preset)
+                    is BedCommand.RunPreset -> runPreset(commander, command.preset) {
+                        // Only the mode step's own confirmation proves the mode command.
+                        attendedKey?.let(attended::markConfirmed)
+                    }
                     BedCommand.Off -> error("handled above")
                 }
-                if (attendedKey != null && outcome is CommandOutcome.Confirmed) {
+                if (attendedKey != null && command !is BedCommand.RunPreset &&
+                    outcome is CommandOutcome.Confirmed
+                ) {
                     attended.markConfirmed(attendedKey)
                 }
                 outcome
@@ -308,7 +355,15 @@ class BedJetController(
         _snapshot.update { it.copy(inProgress = label) }
         try {
             val outcome = block()
-            _snapshot.update { it.copy(inProgress = null, lastOutcome = OutcomeReport(outcome, nowMs())) }
+            // If OFF (or leaving the screen) interrupted this while it was finishing, the
+            // interrupter owns `inProgress`: report the result, do not clear the progress line.
+            val interrupted = !currentCoroutineContext().isActive
+            _snapshot.update {
+                it.copy(
+                    inProgress = if (interrupted) it.inProgress else null,
+                    lastOutcome = OutcomeReport(outcome, nowMs()),
+                )
+            }
         } catch (e: CancellationException) {
             // Whoever interrupted this (OFF, or leaving the screen) owns `inProgress` now.
             val interrupted = CommandOutcome.Unverified(
@@ -318,6 +373,14 @@ class BedJetController(
             )
             _snapshot.update { it.copy(lastOutcome = OutcomeReport(interrupted, nowMs())) }
             throw e
+        } catch (e: Exception) {
+            // Nothing below should throw; if it does, say the honest thing and keep the scope alive.
+            val failed = CommandOutcome.Unverified(
+                label,
+                sentHex = "",
+                detail = "Something went wrong (${e.message}). It may or may not have been sent.",
+            )
+            _snapshot.update { it.copy(inProgress = null, lastOutcome = OutcomeReport(failed, nowMs())) }
         }
     }
 
@@ -326,11 +389,24 @@ class BedJetController(
         if (ownership.registeredAddress() == null) {
             return CommandOutcome.Refused("off", "No BedJet is paired with this app. Nothing was sent.")
         }
-        if (session.value == null) {
-            start()
+        if (ownedSession() == null) {
+            ensureLink()
             retryNow.trySend(Unit)
         }
-        val live = withTimeoutOrNull(OFF_CONNECT_WAIT_MS) { session.filterNotNull().first() }
+        try {
+            return sendOffOverLink()
+        } finally {
+            // The app borrows the link only while on screen. An OFF that outlived the screen
+            // gives it back once it is done.
+            if (!foreground) withContext(NonCancellable) { releaseLink() }
+        }
+    }
+
+    private suspend fun sendOffOverLink(): CommandOutcome {
+        val registered = ownership.registeredAddress()
+        val live = withTimeoutOrNull(OFF_CONNECT_WAIT_MS) {
+            session.filterNotNull().first { it.address.equals(registered, ignoreCase = true) }
+        }
             ?: return CommandOutcome.Refused(
                 "off",
                 "Could not reach the bed, so OFF was NOT sent. If it is running, use the BedJet " +
@@ -340,14 +416,33 @@ class BedJetController(
     }
 
     /**
+     * The live session, only if it is to the unit registered right now. A session to any other
+     * address (the registration changed under it) is dropped and the link restarted.
+     */
+    private fun ownedSession(): Session? {
+        val live = session.value ?: return null
+        if (live.address.equals(ownership.registeredAddress(), ignoreCase = true)) return live
+        val stale = linkJob
+        linkJob = scope.launch {
+            stale?.cancelAndJoin()
+            linkLoop()
+        }
+        return null
+    }
+
+    /**
      * Mode, then target, then fan: each confirmed by the bed before the next is sent, and the
      * target checked against the bounds of the mode the bed is then actually in. Stops at the
      * first step the bed does not confirm.
      */
-    private suspend fun runPreset(commander: Commander, preset: Preset): CommandOutcome {
+    private suspend fun runPreset(
+        commander: Commander,
+        preset: Preset,
+        onModeConfirmed: () -> Unit,
+    ): CommandOutcome {
         val name = "preset ${preset.name}"
         val steps = buildList<suspend () -> CommandOutcome> {
-            add { commander.setMode(preset.mode) }
+            add { commander.setMode(preset.mode).also { if (it is CommandOutcome.Confirmed) onModeConfirmed() } }
             preset.targetC?.let { c -> add { commander.setTemperature(c) } }
             preset.fanPercent?.let { p -> add { commander.setFanPercent(p) } }
         }
@@ -378,6 +473,13 @@ class BedJetController(
         }
     }
 
+    private fun mayBeHeating(): Boolean {
+        val now = _snapshot.value
+        val mode = now.reading?.mode
+        if (now.isStale(nowMs())) return true
+        return mode == null || mode == StatusMode.HEAT || mode == StatusMode.TURBO
+    }
+
     private fun alreadySent(sent: List<String>): String =
         if (sent.isEmpty()) "" else " Earlier steps were sent and confirmed (${sent.joinToString(", ")})."
 
@@ -388,6 +490,8 @@ class BedJetController(
         const val FIRST_RETRY_MS = 2_000L
         const val MAX_RETRY_MS = 15_000L
         const val OFF_CONNECT_WAIT_MS = 20_000L
+        const val REOPEN_DELAY_MS = 1_000L
+        const val RELEASE_TIMEOUT_MS = 5_000L
 
         /**
          * Android cannot yet tell "another client holds the slot" from "not there" (RL-009 is

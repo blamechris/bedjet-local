@@ -47,6 +47,28 @@ class PairingTest {
     }
 
     @Test
+    fun `pairing refuses to touch the transport while a unit is registered`() = runTest {
+        val rig = rig()
+        rig.store.register(FakeBedJet.DEFAULT_ADDRESS)
+        rig.inspector.inspect("AA:BB:CC:DD:EE:FF")
+        advanceTimeBy(5_000)
+        assertTrue(rig.inspector.state.value is PairingState.Failed)
+        assertEquals(0, rig.bed.connectCount)
+    }
+
+    @Test
+    fun `one transport serves one link - a second connect is refused, not swapped in`() = runTest {
+        val rig = rig()
+        rig.bed.connect(FakeBedJet.DEFAULT_ADDRESS)
+        try {
+            rig.bed.connect(FakeBedJet.DEFAULT_ADDRESS)
+            org.junit.Assert.fail("a second connect must throw")
+        } catch (e: com.blamechris.bedjetlocal.transport.TransportException) {
+            assertEquals(1, rig.bed.connectCount)
+        }
+    }
+
+    @Test
     fun `it cannot be confirmed before the unit has reported anything`() = runTest {
         val rig = rig()
         rig.bed.silent = true

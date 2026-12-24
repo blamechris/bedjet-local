@@ -10,7 +10,11 @@ import com.blamechris.bedjetlocal.protocol.StatusMode
 import com.blamechris.bedjetlocal.protocol.toHex
 import com.blamechris.bedjetlocal.transport.Transport
 import com.blamechris.bedjetlocal.transport.TransportException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import java.util.Locale
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -68,16 +72,33 @@ sealed interface CommandOutcome {
 class Commander(
     private val transport: Transport,
     private val readings: StateFlow<Reading?>,
+    /** The registered unit. A write is refused unless the open link is to exactly this address. */
+    private val expectedAddress: String,
     private val nowMs: () -> Long,
     private val settleTimeoutMs: Long = 10_000,
 ) {
     private val mutex = Mutex()
 
-    private suspend fun freshBaseline(timeoutMs: Long): Reading? {
+    /**
+     * When this commander last handed bytes to the radio without the bed then confirming them
+     * (unverified, or interrupted). Until it settles, a reading may still show the state from
+     * before that write, so it cannot prove "already so" and cannot bound the next command.
+     */
+    private var unconfirmedWriteAtMs: Long? = null
+
+    private fun unsettledSince(): Long? =
+        unconfirmedWriteAtMs?.takeIf { nowMs() - it < UNSETTLED_MS }
+
+    private suspend fun freshBaseline(timeoutMs: Long, maxAgeMs: Long): Reading? {
+        // After an unconfirmed write, only a reading taken a little after it counts: the bed
+        // needs a moment to show what that write did.
+        val notBefore = unsettledSince()?.let { it + POST_WRITE_QUIET_MS } ?: Long.MIN_VALUE
         val latest = readings.value
-        if (latest != null && nowMs() - latest.atMs <= BASELINE_MAX_AGE_MS) return latest
+        if (latest != null && nowMs() - latest.atMs <= maxAgeMs && latest.atMs >= notBefore) return latest
         val seen = latest?.seq ?: 0L
-        return withTimeoutOrNull(timeoutMs) { readings.filterNotNull().first { it.seq > seen } }
+        return withTimeoutOrNull(timeoutMs) {
+            readings.filterNotNull().first { it.seq > seen && it.atMs >= notBefore }
+        }
     }
 
     /**
@@ -94,7 +115,19 @@ class Commander(
         if (!transport.isConnected) {
             return CommandOutcome.Refused(description, "Not connected to the bed. Nothing was sent.")
         }
-        val baseline = freshBaseline(if (requireBaseline) settleTimeoutMs else OFF_BASELINE_WAIT_MS)
+        if (!expectedAddress.equals(transport.connectedAddress, ignoreCase = true)) {
+            return CommandOutcome.Refused(
+                description,
+                "The open connection is not to the paired BedJet. Nothing was sent.",
+            )
+        }
+        val baseline = when {
+            requireBaseline -> freshBaseline(settleTimeoutMs, BASELINE_MAX_AGE_MS)
+            // OFF right after a write the bed has not confirmed: a "standby" reading may predate
+            // that write (heat sent, status not yet showing it). Do not look; send.
+            unsettledSince() != null -> null
+            else -> freshBaseline(OFF_BASELINE_WAIT_MS, OFF_BASELINE_MAX_AGE_MS)
+        }
         if (baseline == null && requireBaseline) {
             return CommandOutcome.Refused(
                 description,
@@ -114,11 +147,30 @@ class Commander(
         }
         val sentHex = payload.toHex()
         val seqAtWrite = readings.value?.seq ?: 0L
+        if (!transport.isConnected) {
+            return CommandOutcome.Refused(description, "The link dropped. Nothing was sent.")
+        }
+        // Set before the write and cleared only by a confirmation, so an interrupted command
+        // leaves it set.
+        unconfirmedWriteAtMs = nowMs()
         try {
             // Not cancellable: once the bytes are handed over, we must know whether the hand-over
             // completed, so that a cancelled command is never mistaken for an unsent one.
-            withContext(NonCancellable) { transport.write(Gatt.COMMAND_UUID, payload) }
-        } catch (e: TransportException) {
+            // Bounded all the same: a wedged write must not hold the lock OFF is waiting for.
+            withContext(NonCancellable) {
+                withTimeout(WRITE_TIMEOUT_MS) { transport.write(Gatt.COMMAND_UUID, payload) }
+            }
+        } catch (e: TimeoutCancellationException) {
+            return CommandOutcome.Unverified(
+                description,
+                sentHex,
+                "The write did not complete within ${WRITE_TIMEOUT_MS / 1000} s. The command may " +
+                    "or may not have reached the bed.",
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Any failure here, not only a transport one: bytes may already be on the air.
             return CommandOutcome.Unverified(
                 description,
                 sentHex,
@@ -129,7 +181,10 @@ class Commander(
         val after = withTimeoutOrNull(settleTimeoutMs) {
             readings.filterNotNull().first { it.seq > seqAtWrite && satisfied(it.state) }
         }
-        if (after != null) return CommandOutcome.Confirmed(description, sentHex, after.state)
+        if (after != null) {
+            unconfirmedWriteAtMs = null
+            return CommandOutcome.Confirmed(description, sentHex, after.state)
+        }
         return CommandOutcome.Unverified(
             description,
             sentHex,
@@ -184,7 +239,8 @@ class Commander(
         }
         return sendVerified(
             description = "target -> $snapped C",
-            satisfied = { it.targetTempC == snapped },
+            // In standby the target byte is a memory of a mode, not a running setting.
+            satisfied = { it.power == Power.ON && it.targetTempC == snapped },
             build = { state ->
                 val running = requireRunning(state, "target")
                 Encode.setTemperature(snapped, running.minTargetC, running.maxTargetC)
@@ -215,15 +271,29 @@ class Commander(
      * current mode. Confirmed when the bed's countdown reads at or just under the request.
      */
     suspend fun setTimer(hours: Int, minutes: Int): CommandOutcome {
+        var baselineChecked = false
+        if (hours !in 0..23 || minutes !in 0..59) {
+            return CommandOutcome.Refused("timer", "That is not a valid time. Nothing was sent.")
+        }
         val requestedS = hours * 3600 + minutes * 60
-        val description = "timer -> $hours:${"%02d".format(minutes)}"
+        val description = "timer -> $hours:${"%02d".format(Locale.ROOT, minutes)}"
         val window = (requestedS - TIMER_CONFIRM_WINDOW_S)..requestedS
         return sendVerified(
             description = description,
-            satisfied = { it.power == Power.ON && it.timeRemainingS in window },
+            // Only ever evaluated after the write: `build` below refuses any baseline from
+            // which the bed's own countdown could drift into this window unaided.
+            satisfied = { it.power == Power.ON && it.timeRemainingS in window && baselineChecked },
             build = { state ->
                 val running = requireRunning(state, "timer")
                 if (requestedS < 60) throw RefusedException("A timer needs at least one minute.")
+                val remaining = running.timeRemainingS
+                if (remaining == null || kotlin.math.abs(remaining - requestedS) <= TIMER_AMBIGUOUS_S) {
+                    throw RefusedException(
+                        "The bed's countdown is already within a minute of that, so the app could " +
+                            "not tell whether the bed obeyed. Nothing was sent.",
+                    )
+                }
+                baselineChecked = true
                 val max = running.maxRuntimeS
                 if (max == null || max <= 0) {
                     throw RefusedException("The bed did not report a maximum run time for this mode.")
@@ -255,7 +325,25 @@ class Commander(
         /** How long OFF waits for a baseline before sending without one. */
         const val OFF_BASELINE_WAIT_MS = 1_500L
 
+        /** OFF is only skipped as "already off" on a reading this recent; otherwise it is sent. */
+        const val OFF_BASELINE_MAX_AGE_MS = 2_000L
+
+        /** Longer than any transport's own operation timeout; a backstop, not the first line. */
+        const val WRITE_TIMEOUT_MS = 8_000L
+
         /** The countdown runs while we wait for confirmation; allow for it. */
         const val TIMER_CONFIRM_WINDOW_S = 20
+
+        /**
+         * A timer this close to the bed's current countdown is refused: the countdown alone
+         * could reach the confirmation window, and an ignored write would look obeyed.
+         */
+        const val TIMER_AMBIGUOUS_S = 60
+
+        /** How long an unconfirmed write keeps later readings from counting as "already so". */
+        const val UNSETTLED_MS = 30_000L
+
+        /** After an unconfirmed write, a baseline must be at least this much newer than it. */
+        const val POST_WRITE_QUIET_MS = 2_000L
     }
 }

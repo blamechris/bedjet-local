@@ -7,7 +7,7 @@ plugins {
 android {
     namespace = "com.blamechris.bedjetlocal"
     compileSdk {
-        version = release(36)
+        version = release(37)
     }
 
     defaultConfig {
@@ -16,7 +16,7 @@ android {
             version = release(31)
         }
         targetSdk {
-            version = release(36)
+            version = release(37)
         }
         versionCode = 1
         versionName = "0.1.0"

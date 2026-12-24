@@ -54,6 +54,9 @@ class FakeBedJet(
     /** [write] throws with this message. */
     var failWrites: String? = null
 
+    /** [write] never returns: a wedged radio. */
+    var hangWrites = false
+
     /** No notifications are sent while true. */
     var silent = false
 
@@ -76,12 +79,20 @@ class FakeBedJet(
 
     override var onLinkLost: (() -> Unit)? = null
     override val isConnected: Boolean get() = connected
+    override val connectedAddress: String? get() = if (connected) address else null
+    private var connecting = false
 
     val targetC: Double get() = shownTargetC
     val fanPercent: Int get() = 5 + 5 * fanStep
 
     override suspend fun connect(address: String) {
-        delay(CONNECT_DELAY_MS)
+        if (connected || connecting) throw TransportException("this transport already has a link")
+        connecting = true
+        try {
+            delay(CONNECT_DELAY_MS)
+        } finally {
+            connecting = false
+        }
         if (!address.equals(this.address, ignoreCase = true)) {
             throw TransportException("no device with address $address was found")
         }
@@ -132,6 +143,7 @@ class FakeBedJet(
         requireConnected()
         delay(GATT_DELAY_MS)
         failWrites?.let { throw TransportException(it) }
+        if (hangWrites) kotlinx.coroutines.awaitCancellation()
         requireConnected()
         if (!characteristic.equals(Gatt.COMMAND_UUID, ignoreCase = true)) {
             throw TransportException("the simulated bed accepts writes to the command characteristic only")

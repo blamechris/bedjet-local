@@ -91,6 +91,40 @@ class ControllerTest {
         assertEquals("the unregistered unit was never connected to", 0, rig.bed.connectCount)
     }
 
+    @Test
+    fun `ownership is read before every connection - a replaced registration is never reconnected to`() = runTest {
+        val rig = rig(running = StatusMode.COOL).connected()
+        rig.ownership.forget()
+        rig.ownership.register("AA:BB:CC:DD:EE:FF") // re-paired to a different unit
+        rig.bed.dropLink()
+        advanceTimeBy(60_000)
+        assertEquals("the old unit is not reconnected to", 1, rig.bed.connectCount)
+        assertFalse(rig.bed.isConnected)
+    }
+
+    @Test
+    fun `a session to a unit that is no longer the registered one sends nothing`() = runTest {
+        val rig = rig(running = StatusMode.COOL).connected()
+        rig.ownership.forget()
+        rig.ownership.register("AA:BB:CC:DD:EE:FF")
+        rig.controller.request(BedCommand.Fan(80))
+        assertTrue(rig.outcome() is CommandOutcome.Refused)
+        rig.controller.request(BedCommand.Off)
+        assertTrue(rig.outcome() is CommandOutcome.Refused)
+        assertTrue("nothing reached the unit that is no longer ours", rig.sent.isEmpty())
+        assertFalse("and its slot was released", rig.bed.isConnected)
+    }
+
+    @Test
+    fun `a forgotten registration stops the link loop`() = runTest {
+        val rig = rig().connected()
+        rig.ownership.forget()
+        rig.bed.dropLink()
+        advanceTimeBy(30_000)
+        assertEquals(LinkState.NOT_PAIRED, rig.now.link)
+        assertEquals(1, rig.bed.connectCount)
+    }
+
     // ── link, staleness ───────────────────────────────────────────────────────────────
 
     @Test
@@ -204,6 +238,52 @@ class ControllerTest {
     }
 
     @Test
+    fun `B2 - a timer or a target on a heating bed asks as heat does`() = runTest {
+        val rig = rig(running = StatusMode.HEAT).connected()
+        rig.attended.markConfirmed(BedJetController.KEY_TIMER)
+        assertEquals(Gate.NeedsHeatConfirmation, rig.controller.request(BedCommand.Timer(8, 0)))
+        assertEquals(Gate.NeedsHeatConfirmation, rig.controller.request(BedCommand.Target(38.0)))
+        advanceTimeBy(12_000)
+        assertTrue(rig.sent.isEmpty())
+
+        rig.controller.request(BedCommand.Timer(1, 0), Confirmations(heat = true))
+        assertTrue(rig.outcome() is CommandOutcome.Confirmed)
+    }
+
+    @Test
+    fun `B2 - when the mode is not known to be something else, timer and target ask as heat does`() = runTest {
+        val rig = rig(running = StatusMode.COOL).connected()
+        rig.attended.markConfirmed(BedJetController.KEY_TIMER)
+        assertEquals(Gate.Started, rig.controller.request(BedCommand.Target(21.0)))
+        rig.outcome()
+        rig.bed.silent = true
+        advanceTimeBy(BedSnapshot.STALE_AFTER_MS + 1_000) // the reading is now stale
+        assertEquals(Gate.NeedsHeatConfirmation, rig.controller.request(BedCommand.Timer(8, 0)))
+        assertEquals(Gate.NeedsHeatConfirmation, rig.controller.request(BedCommand.Target(22.0)))
+    }
+
+    @Test
+    fun `B3 - a timer the bed ignored is never remembered as verified`() = runTest {
+        val rig = rig(running = StatusMode.COOL).connected()
+        rig.bed.ignoreCommands = true
+        rig.controller.request(BedCommand.Timer(10, 0), Confirmations(attended = true))
+        assertTrue(rig.outcome() is CommandOutcome.Refused)
+        rig.controller.request(BedCommand.Timer(3, 0), Confirmations(attended = true))
+        assertTrue(rig.outcome() is CommandOutcome.Unverified)
+        assertFalse(rig.attended.isConfirmed(BedJetController.KEY_TIMER))
+    }
+
+    @Test
+    fun `a preset does not prove dry if the bed was already in dry`() = runTest {
+        val rig = rig(running = StatusMode.DRY).connected()
+        val preset = Preset("Dry", CommandMode.DRY, targetC = 28.0, fanPercent = 30)
+        rig.controller.request(BedCommand.RunPreset(preset), Confirmations(attended = true))
+        assertTrue(rig.outcome() is CommandOutcome.Confirmed) // target and fan were confirmed
+        assertEquals(listOf("03 38", "07 05"), rig.sent)
+        assertFalse("01 05 was never sent, so it is not verified", rig.attended.isConfirmed(BedJetController.KEY_DRY))
+    }
+
+    @Test
     fun `an attended command the bed did not confirm is not remembered as verified`() = runTest {
         val rig = rig(running = StatusMode.COOL).connected()
         rig.bed.ignoreCommands = true
@@ -250,6 +330,74 @@ class ControllerTest {
         assertTrue("got $outcome", outcome is CommandOutcome.Confirmed && outcome.description == "off")
         assertTrue("OFF did not wait for the other command", testScheduler.currentTime - pressedAt < 3_000)
         assertEquals(StatusMode.STANDBY, rig.bed.mode)
+    }
+
+    @Test
+    fun `off by any spelling interrupts - mode OFF and a preset whose mode is OFF are never 'busy'`() = runTest {
+        for (spelling in listOf(
+            BedCommand.Mode(CommandMode.OFF),
+            BedCommand.RunPreset(Preset("Stop", CommandMode.OFF)),
+        )) {
+            val rig = rig(running = StatusMode.HEAT).connected()
+            rig.bed.ignoreCommands = true
+            rig.controller.request(BedCommand.Fan(100))
+            advanceTimeBy(1_000)
+            rig.bed.ignoreCommands = false
+            assertEquals(Gate.Started, rig.controller.request(spelling))
+            val outcome = rig.outcome()
+            assertTrue("got $outcome", outcome is CommandOutcome.Confirmed && outcome.description == "off")
+            assertEquals(StatusMode.STANDBY, rig.bed.mode)
+        }
+    }
+
+    @Test
+    fun `OFF gets through even when the command before it is stuck in a write`() = runTest {
+        val rig = rig(running = StatusMode.HEAT).connected()
+        rig.bed.hangWrites = true
+        rig.controller.request(BedCommand.Fan(100))
+        advanceTimeBy(1_000)
+        rig.controller.request(BedCommand.Off)
+        advanceTimeBy(2_000)
+        rig.bed.hangWrites = false // the radio recovers; the stuck write itself is abandoned at its timeout
+        val outcome = rig.outcome()
+        assertTrue("got $outcome", outcome is CommandOutcome.Confirmed && outcome.description == "off")
+    }
+
+    @Test
+    fun `B1 - heat sent, no reading since, OFF pressed - OFF is written, not skipped as already off`() = runTest {
+        val rig = rig().connected() // standby, confirmed by a reading a moment ago
+        rig.bed.silent = true // the status has not caught up with what comes next
+        rig.controller.request(BedCommand.Mode(CommandMode.HEAT), Confirmations(heat = true))
+        advanceTimeBy(1_000)
+        assertEquals(listOf("01 03"), rig.sent)
+        assertEquals("the last reading still says standby", StatusMode.STANDBY, rig.now.reading!!.mode)
+
+        rig.controller.request(BedCommand.Off)
+        advanceTimeBy(1_000)
+        assertEquals(listOf("01 03", "01 01"), rig.sent)
+        assertEquals(StatusMode.STANDBY, rig.bed.mode)
+        assertTrue("unseen, so unverified, never 'already off'", rig.outcome() is CommandOutcome.Unverified)
+    }
+
+    @Test
+    fun `OFF pressed just before leaving the screen is still sent, and then the link is released`() = runTest {
+        val rig = rig(running = StatusMode.HEAT).connected()
+        rig.controller.request(BedCommand.Off)
+        rig.controller.stop()
+        assertEquals(listOf("01 01"), rig.sent)
+        assertEquals(StatusMode.STANDBY, rig.bed.mode)
+        assertFalse(rig.bed.isConnected)
+    }
+
+    @Test
+    fun `an OFF that had to open the link itself gives the link back afterwards`() = runTest {
+        val rig = rig(running = StatusMode.HEAT) // start() was never called: not on screen
+        rig.controller.request(BedCommand.Off)
+        assertTrue(rig.outcome() is CommandOutcome.Confirmed)
+        runCurrent()
+        assertFalse("the app holds the slot only while on screen", rig.bed.isConnected)
+        advanceTimeBy(60_000)
+        assertEquals(1, rig.bed.connectCount)
     }
 
     @Test

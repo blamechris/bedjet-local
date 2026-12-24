@@ -26,6 +26,7 @@ private class ScriptedTransport : Transport {
     var nextRead = CompletableDeferred<ByteArray>()
     override var onLinkLost: (() -> Unit)? = null
     override val isConnected = true
+    override val connectedAddress: String? = null
     override suspend fun connect(address: String) = Unit
     override suspend fun disconnect() = Unit
     override suspend fun read(characteristic: String): ByteArray {
@@ -133,6 +134,22 @@ class ReaderTest {
         transport.notify!!(head)
         runCurrent()
         assertEquals(StatusMode.COOL, reader.readings.value!!.state.mode)
+    }
+
+    @Test
+    fun `a packet declaring fewer bytes than the fields we read is not state, whatever its checksum`() = runTest {
+        val transport = ScriptedTransport()
+        val reader = StatusReader(transport, backgroundScope) { testScheduler.currentTime }
+        reader.start()
+        // Declares 7 payload bytes, so its checksum covers bytes 0-10 only and passes.
+        val body = hex("01 56 07 01 00 00 00 30 30 00")
+        val short = body + com.blamechris.bedjetlocal.protocol.computeChecksum(body).toByte()
+        val packet = com.blamechris.bedjetlocal.protocol.Decode.decodeStatus(short)
+        assertTrue("the packet layer alone would trust it", packet.isTrustworthy)
+        transport.notify!!(short)
+        runCurrent()
+        assertNull(reader.readings.value)
+        assertEquals(1, reader.rejectedChecksum)
     }
 
     @Test
