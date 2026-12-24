@@ -7,10 +7,10 @@ means holding the only BLE slot of a heater whose physical remote does not work.
 description is part of the served surface — ``GET /api/v1/contract`` — because the consumer
 it exists for is exactly the one that cannot read this repository.
 
-This module is deliberately not an MCP server, a tool schema, or a prompt fragment.
-ADR-0005 leaves that shape undecided until no-it-all grows tool-calling; whichever it turns
-out to be gets *generated from* this document rather than written beside it, so the
-semantics have one authoritative statement instead of one per format.
+This module is deliberately not an MCP server, a tool schema, or a prompt fragment. Those
+are *generated from* this document rather than written beside it, so the semantics have one
+authoritative statement instead of one per format. The MCP server in
+``integrations/mcp_stdio.py`` (ADR-0006) is the first of them.
 
 Transport specifics — routes, status codes, authentication — are the adapter's to add on
 the way out. This module states only the semantics that survive any transport, the same

@@ -772,6 +772,30 @@ async def cmd_mqtt(args: argparse.Namespace) -> int:
     return 0
 
 
+async def cmd_mcp(args: argparse.Namespace) -> int:
+    """Serve MCP over stdio, in front of a running ``bedjet serve`` daemon (ADR-0006).
+
+    Started by an MCP client, not by a person: stdin and stdout carry JSON-RPC, so this
+    prints nothing. It never touches the radio — every tool call is one HTTP request to the
+    daemon, which keeps sole ownership of the BLE link — and it refuses a daemon address
+    that is neither loopback nor tailnet before sending anything.
+    """
+    try:
+        from . import __version__
+        from .integrations.mcp_stdio import DaemonEndpoint, EndpointRefused, run_stdio
+    except ImportError as exc:
+        log.error("the MCP server needs the HTTP extra: `uv sync --extra http` (%s)", exc)
+        return 1
+
+    try:
+        endpoint = DaemonEndpoint(url=args.url, token=os.environ.get("BEDJET_TOKEN"))
+    except EndpointRefused as exc:
+        log.error("%s", exc)
+        return 1
+    await run_stdio(endpoint, version=__version__)
+    return 0
+
+
 def _poll_seconds(text: str) -> float:
     """Argparse type for ``--poll``: refused before any BLE work, not after.
 
@@ -993,6 +1017,22 @@ def build_parser() -> argparse.ArgumentParser:
         "notifications (#2 experiment; default: notifications)",
     )
     p_mqtt.set_defaults(func=cmd_mqtt)
+
+    p_mcp = sub.add_parser(
+        "mcp",
+        help="MCP server over stdio for agents, in front of a running `serve` daemon",
+        description="Serve the daemon's API as MCP tools over stdin/stdout, for an MCP "
+        "client such as Claude Code to launch. Does not touch Bluetooth: `bedjet serve` "
+        "must already be running. The token, if the daemon has one, comes from "
+        "BEDJET_TOKEN only.",
+    )
+    p_mcp.add_argument(
+        "--url",
+        default=os.environ.get("BEDJET_URL", "http://127.0.0.1:8787"),
+        help="the daemon's base URL (default $BEDJET_URL or http://127.0.0.1:8787). "
+        "Loopback or tailnet addresses only.",
+    )
+    p_mcp.set_defaults(func=cmd_mcp)
 
     return parser
 
