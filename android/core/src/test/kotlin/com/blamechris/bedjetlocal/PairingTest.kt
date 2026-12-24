@@ -5,6 +5,8 @@ import com.blamechris.bedjetlocal.control.PairingInspector
 import com.blamechris.bedjetlocal.control.PairingState
 import com.blamechris.bedjetlocal.protocol.StatusMode
 import com.blamechris.bedjetlocal.transport.FakeBedJet
+import com.blamechris.bedjetlocal.transport.Transport
+import com.blamechris.bedjetlocal.transport.readOnly
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -23,7 +25,7 @@ class PairingTest {
         val bed = FakeBedJet(backgroundScope)
         bed.presetRunning(StatusMode.COOL, fanPercent = 50)
         val store = InMemoryOwnershipStore()
-        return Rig(bed, store, PairingInspector(bed, store, backgroundScope) { testScheduler.currentTime })
+        return Rig(bed, store, PairingInspector(bed.readOnly(), store, backgroundScope) { testScheduler.currentTime })
     }
 
     private suspend fun Rig.showingAReading(): PairingState.Inspecting {
@@ -131,5 +133,23 @@ class PairingTest {
         rig.store.forget()
         rig.inspector.forgotten()
         assertEquals(PairingState.Idle, rig.inspector.state.value)
+    }
+
+    @Test
+    fun `the read-only view cannot be cast back to a transport that writes`() = runTest {
+        val view: Any = FakeBedJet(backgroundScope).readOnly()
+        assertFalse("pairing's view of the link has no write, even by casting", view is Transport)
+    }
+
+    @Test
+    fun `the read-only view shares the one link - a second connect through it is refused`() = runTest {
+        val bed = FakeBedJet(backgroundScope)
+        bed.connect(FakeBedJet.DEFAULT_ADDRESS)
+        try {
+            bed.readOnly().connect(FakeBedJet.DEFAULT_ADDRESS)
+            org.junit.Assert.fail("a second connect must throw")
+        } catch (e: com.blamechris.bedjetlocal.transport.TransportException) {
+            assertEquals(1, bed.connectCount)
+        }
     }
 }

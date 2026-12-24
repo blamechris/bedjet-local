@@ -96,7 +96,7 @@ internal object Encode {
         }
         if (hours * 3600 + minutes * 60 > maxRuntimeS) {
             throw CommandEncodingException(
-                "timer $hours:${"%02d".format(minutes)} exceeds the ${maxRuntimeS / 60} minute " +
+                "timer $hours:${"%02d".format(java.util.Locale.ROOT, minutes)} exceeds the ${maxRuntimeS / 60} minute " +
                     "maximum the device reports for its current mode",
             )
         }
