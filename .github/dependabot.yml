@@ -13,8 +13,11 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    # Minor and patch bumps arrive as one PR; each major bump arrives on its own, so an
+    # action whose inputs changed (setup-uv's checksum, say) gets its own review.
     groups:
       actions:
         patterns: ["*"]
+        update-types: [minor, patch]
     commit-message:
       prefix: "ci"
