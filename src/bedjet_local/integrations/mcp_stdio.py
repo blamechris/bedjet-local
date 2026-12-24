@@ -33,7 +33,7 @@ import logging
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -57,6 +57,15 @@ EXCLUDED_OPERATIONS = frozenset({"health", "stream_state"})
 #: Long enough for a command plus the daemon's verification read-back (settle defaults to
 #: 10 s); short enough that an agent is not left waiting on a hung socket.
 DEFAULT_TIMEOUT_S = 30.0
+
+#: The daemon's largest answer (the contract) is a few kilobytes. Anything past this is not
+#: an answer from it, and is not read into memory.
+MAX_RESPONSE_BYTES = 1 << 20
+
+#: Status codes the daemon (or aiohttp in front of its handlers) answers before any command
+#: is sent: malformed request, auth, Host/Origin, no such route or method, body too large,
+#: and refused. See the status table in docs/API.md.
+REJECTED_BEFORE_SENDING = frozenset({400, 401, 403, 404, 405, 409, 413})
 
 MIN_TOKEN_LENGTH = 16
 
@@ -204,8 +213,20 @@ class DaemonClient:
                 # saw. The daemon never redirects, so one is an anomaly, not a hint.
                 allow_redirects=False,
             ) as response:
-                raw = await response.read()
-                text = raw.decode("utf-8", errors="replace")
+                raw = bytearray()
+                while len(raw) <= MAX_RESPONSE_BYTES:
+                    chunk = await response.content.read(64 * 1024)
+                    if not chunk:
+                        break
+                    raw += chunk
+                if len(raw) > MAX_RESPONSE_BYTES:
+                    return DaemonReply(
+                        status=response.status,
+                        body={"detail": f"answer larger than {MAX_RESPONSE_BYTES} bytes"},
+                        sent=True,
+                        malformed=True,
+                    )
+                text = bytes(raw).decode("utf-8", errors="replace")
                 try:
                     parsed: Any = json.loads(text) if text else {}
                 except json.JSONDecodeError:
@@ -469,7 +490,12 @@ class McpServer:
                 "http_status": reply.status,
                 "detail": f"the daemon's answer was not a JSON object: {reply.body['detail']!r}",
             }
-            if tool.physical:
+            if reply.status in REJECTED_BEFORE_SENDING:
+                # Every one of these is answered before anything reaches the device. Other
+                # 4xx codes are not the daemon's, and something in front of it may have
+                # forwarded the request first, so they keep the conservative reading.
+                payload["device_was_written_to"] = False
+            elif tool.physical:
                 payload["device_was_written_to"] = True
                 payload["response"] = self._contract["failure_modes"]["unverified"]["response"]
             else:
@@ -523,9 +549,15 @@ MAX_MESSAGE_BYTES = 1 << 20
 _READ_CHUNK = 64 * 1024
 
 
+class ByteSource(Protocol):
+    """What :func:`serve_lines` reads from: an :class:`asyncio.StreamReader`, in practice."""
+
+    async def read(self, n: int = -1) -> bytes: ...
+
+
 async def serve_lines(
     server: McpServer,
-    reader: asyncio.StreamReader,
+    reader: ByteSource,
     emit: Callable[[str], None],
     *,
     max_bytes: int = MAX_MESSAGE_BYTES,

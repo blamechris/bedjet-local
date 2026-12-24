@@ -18,6 +18,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from bedjet_local.api import BedJetAPI, agent_contract, available_modes
 from bedjet_local.cli import main
+from bedjet_local.integrations import mcp_stdio
 from bedjet_local.integrations.http_ws import ROUTES, ServerConfig, build_app
 from bedjet_local.integrations.mcp_stdio import (
     EXCLUDED_OPERATIONS,
@@ -549,6 +550,133 @@ async def test_an_answer_that_is_not_json_is_an_error_and_unverified_for_a_comma
         read = _payload(await _call(server, "get_state"))
         assert read["error"] == "invalid_response"
         assert read["device_was_written_to"] is False
+    finally:
+        await server.close()
+        await fake.close()
+
+
+async def test_a_non_json_rejection_says_nothing_was_written() -> None:
+    """A 4xx is a rejection whatever produced its body: nothing reached the device."""
+
+    async def html_401(_request: web.Request) -> web.Response:
+        return web.Response(status=401, text="<html>no</html>", content_type="text/html")
+
+    fake, url = await _fake_daemon(html_401)
+    server = _mcp(url)
+    try:
+        body = _payload(await _call(server, "turn_off"))
+        assert body["error"] == "invalid_response"
+        assert body["http_status"] == 401
+        assert body["device_was_written_to"] is False
+    finally:
+        await server.close()
+        await fake.close()
+
+
+async def test_an_oversized_answer_is_not_read_into_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mcp_stdio, "MAX_RESPONSE_BYTES", 1024)
+
+    async def huge(_request: web.Request) -> web.Response:
+        return web.json_response({"pad": "x" * 10_000})
+
+    fake, url = await _fake_daemon(huge)
+    server = _mcp(url)
+    try:
+        body = _payload(await _call(server, "set_fan", {"percent": 50}))
+        assert body["error"] == "invalid_response"
+        assert "larger than 1024 bytes" in body["detail"]
+        assert body["device_was_written_to"] is True
+    finally:
+        await server.close()
+        await fake.close()
+
+
+async def test_an_unexpected_error_in_a_tool_call_is_unverified_for_a_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bug between sending and answering must not read as 'nothing happened'."""
+    server = _mcp("http://127.0.0.1:1")
+
+    async def explode(_tool: Any, _arguments: Any) -> Any:
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(server, "call_tool", explode)
+    command = _payload(await _call(server, "turn_off"))
+    assert command["error"] == "unverified"
+    assert command["device_was_written_to"] is True
+    read = _payload(await _call(server, "get_state"))
+    assert read["error"] == "connection_failed"
+    assert read["device_was_written_to"] is False
+
+
+class _ChunkReader:
+    """Hands ``serve_lines`` exactly one chunk per read, so a test that means to split a
+    message across reads really does — a StreamReader may coalesce whatever was fed."""
+
+    def __init__(self, chunks: list[bytes]) -> None:
+        self._chunks = list(chunks)
+        self.reads = 0
+
+    async def read(self, n: int = -1) -> bytes:
+        self.reads += 1
+        return self._chunks.pop(0) if self._chunks else b""
+
+
+async def _frame(chunks: list[bytes], *, max_bytes: int) -> list[Any]:
+    server = _mcp("http://127.0.0.1:1")
+    reader = _ChunkReader(chunks)
+    written: list[str] = []
+    await serve_lines(server, reader, written.append, max_bytes=max_bytes)
+    assert reader.reads == len(chunks) + 1  # every chunk, then EOF
+    return [json.loads(line) for line in written]
+
+
+async def test_crlf_framed_messages_are_accepted() -> None:
+    first = b'{"jsonrpc":"2.0","id":1,"method":"ping"}\r\n'
+    second = b'{"jsonrpc":"2.0","id":2,"method":"ping"}\r\n'
+    messages = await _frame([first, second], max_bytes=1024)
+    assert messages == [
+        {"jsonrpc": "2.0", "id": 1, "result": {}},
+        {"jsonrpc": "2.0", "id": 2, "result": {}},
+    ]
+
+
+async def test_a_message_of_exactly_max_bytes_is_accepted() -> None:
+    line = b'{"jsonrpc":"2.0","id":1,"method":"ping"}'
+    messages = await _frame([line + b"\n"], max_bytes=len(line))
+    assert messages == [{"jsonrpc": "2.0", "id": 1, "result": {}}]
+    refused = await _frame([line + b"\n"], max_bytes=len(line) - 1)
+    assert refused[0]["error"]["code"] == -32700
+
+
+async def test_a_final_message_without_a_newline_is_still_answered() -> None:
+    messages = await _frame([b'{"jsonrpc":"2.0","id":3,"method":"ping"}'], max_bytes=1024)
+    assert messages == [{"jsonrpc": "2.0", "id": 3, "result": {}}]
+
+
+async def test_an_overflow_across_many_chunks_is_reported_once_and_discarded_whole() -> None:
+    chunks = [b"x" * 100, b"y" * 100, b"z" * 100, b'{"jsonrpc":"2.0","id":4,"method":"ping"}\n']
+    chunks.append(b'{"jsonrpc":"2.0","id":5,"method":"ping"}\n')
+    messages = await _frame(chunks, max_bytes=64)
+    assert [m.get("id") for m in messages] == [None, 5]
+    assert messages[0]["error"]["code"] == -32700
+
+
+async def test_a_4xx_the_daemon_never_sends_keeps_the_conservative_reading() -> None:
+    """A 408 or 499 comes from something in front of the daemon, which may already have
+    forwarded the command."""
+
+    async def proxy_timeout(_request: web.Request) -> web.Response:
+        return web.Response(status=408, text="<html>timeout</html>", content_type="text/html")
+
+    fake, url = await _fake_daemon(proxy_timeout)
+    server = _mcp(url)
+    try:
+        body = _payload(await _call(server, "turn_off"))
+        assert body["http_status"] == 408
+        assert body["device_was_written_to"] is True
     finally:
         await server.close()
         await fake.close()
