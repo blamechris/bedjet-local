@@ -134,6 +134,8 @@ commands print it on startup:
 curl -X POST http://127.0.0.1:8787/api/v1/link/yield -d '{"seconds": 300}'
 ```
 
+From a phone, see [`docs/TRY-IT.md`](docs/TRY-IT.md) (a page served by the daemon, ADR-0007).
+
 Full surface in [`docs/API.md`](docs/API.md); exposure and authentication decisions in
 [ADR-0004](docs/decisions/ADR-0004-exposing-the-device.md).
 
