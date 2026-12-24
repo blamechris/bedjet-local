@@ -174,6 +174,32 @@ def test_a_malformed_or_empty_host_is_not_permitted() -> None:
     assert host_is_permitted("", config) is False
 
 
+def test_allowed_hosts_match_in_every_form_they_are_given() -> None:
+    config = ServerConfig(
+        host="0.0.0.0",
+        token=TOKEN,
+        allowed_hosts=frozenset({"pi.local:8787", "bed_jet.lan", "[fe80::2]:8787"}),
+    )
+    assert host_is_permitted("pi.local", config) is True
+    assert host_is_permitted("pi.local:9999", config) is True, "the port is not compared"
+    assert host_is_permitted("bed_jet.lan:8787", config) is True
+    assert host_is_permitted("[fe80::2]:8787", config) is True
+    assert host_is_permitted("pi.local.", config) is False, "a trailing dot is a different name"
+
+
+def test_an_allowed_host_that_could_never_match_is_refused_at_startup() -> None:
+    for entry in ("http://pi.local", "pi.local/", "pi local", "pi.local:port"):
+        with pytest.raises(ConfigurationRefused):
+            ServerConfig(host="0.0.0.0", token=TOKEN, allowed_hosts=frozenset({entry}))
+
+
+def test_an_ipv6_zone_id_must_be_ordinary_characters() -> None:
+    assert hostname_of("fe80::1%eth0") == "fe80::1%eth0"
+    assert hostname_of("[fe80::1%25eth0]:8787") == "fe80::1%25eth0"
+    assert hostname_of("fe80::1%eth0/x") is None
+    assert hostname_of("fe80::1%eth 0") is None
+
+
 async def test_an_empty_host_is_refused_everywhere_but_healthz() -> None:
     transport = MockTransport()
     client, session = await _client(transport)
@@ -198,6 +224,11 @@ async def test_every_response_forbids_content_type_sniffing() -> None:
             assert response.headers.get("X-Content-Type-Options") == "nosniff", path
         refused = await client.get("/api/v1/state", headers={"Host": "attacker.invalid"})
         assert refused.headers.get("X-Content-Type-Options") == "nosniff"
+        missing = await client.get("/no-such-page")
+        assert missing.status == 404
+        assert missing.headers.get("X-Content-Type-Options") == "nosniff"
+        async with client.ws_connect("/api/v1/ws") as socket:
+            assert socket._response.headers.get("X-Content-Type-Options") == "nosniff"
     finally:
         await client.close()
         await session.stop()

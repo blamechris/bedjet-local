@@ -118,6 +118,12 @@ class ServerConfig:
                 f"(BEDJET_TOKEN, or --token).\n"
                 f"Generate one with: python3 -c 'import secrets; print(secrets.token_urlsafe(32))'"
             )
+        for entry in self.allowed_hosts:
+            if hostname_of(entry) is None:
+                raise ConfigurationRefused(
+                    f"allowed host {entry!r} is not a hostname, with or without a port, so no "
+                    f"request could ever match it. Give the bare name, e.g. pi.local."
+                )
         if self.token is not None and len(self.token) < 16:
             raise ConfigurationRefused(
                 "the token is too short to be worth having. Use at least 16 characters — "
@@ -134,8 +140,23 @@ class ServerConfig:
         return LOOPBACK_HOSTNAMES | self.allowed_hosts | {self.host}
 
 
-#: What a name in a ``Host`` header may be made of: letters, digits, dots and hyphens.
-_HOSTNAME_CHARS = re.compile(r"[A-Za-z0-9.-]+")
+#: What a name in a ``Host`` header may be made of: letters, digits, dots, hyphens and
+#: underscores (not valid in DNS names, but in use on local networks and kept by clients).
+_HOSTNAME_CHARS = re.compile(r"[A-Za-z0-9._-]+")
+
+#: An IPv6 zone ID, optionally written ``%25`` as RFC 6874 has it in a URI.
+_IPV6_ZONE = re.compile(r"%(25)?[A-Za-z0-9._~-]+")
+
+
+def _is_ipv6_with_sane_zone(address: str) -> bool:
+    """Whether ``address`` is IPv6 and any zone ID on it is made of ordinary characters.
+    ``ipaddress`` accepts a zone ID of anything, which is more than a Host header carries."""
+    try:
+        ipaddress.IPv6Address(address)
+    except ValueError:
+        return False
+    zone = address.find("%")
+    return zone == -1 or bool(_IPV6_ZONE.fullmatch(address[zone:]))
 
 
 def hostname_of(header: str) -> str | None:
@@ -148,16 +169,20 @@ def hostname_of(header: str) -> str | None:
     ``localhost:8787@evil.invalid`` is not ``localhost``. The value must parse as
     ``host[:port]`` and rebuild to exactly what was sent (case aside), so userinfo, a path, a
     query, an empty or non-numeric port, and characters no hostname has all give ``None``.
+    A trailing dot is kept (``pi.local.`` is not ``pi.local``), so such a name is refused
+    unless it was allowed in that form.
     """
     value = header.strip()
     if not value:
         return None
+    if ":" in value and _is_ipv6_with_sane_zone(value):
+        return value  # bare IPv6, which has no port to split off
     try:
-        ipaddress.ip_address(value)
+        ipaddress.IPv4Address(value)
     except ValueError:
         pass
     else:
-        return value  # a bare address, including unbracketed IPv6
+        return value
     try:
         parts = urlsplit("//" + value)
         hostname = parts.hostname
@@ -167,9 +192,7 @@ def hostname_of(header: str) -> str | None:
     if not hostname:
         return None
     if ":" in hostname:
-        try:
-            ipaddress.IPv6Address(hostname)
-        except ValueError:
+        if not _is_ipv6_with_sane_zone(hostname):
             return None
     elif not _HOSTNAME_CHARS.fullmatch(hostname):
         return None
