@@ -1,3 +1,9 @@
+# Every artifact these resolve to is checked against gradle/verification-metadata.xml (#58).
+# After changing a version here, regenerate it from android/, review the diff (new entries
+# only for what changed), and commit both together:
+#   ./gradlew --no-daemon --refresh-dependencies --write-verification-metadata sha256 \
+#     :core:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug \
+#     :app:dependencies :core:dependencies
 [versions]
 agp = "9.4.1"
 kotlin = "2.4.20"
