@@ -1,9 +1,14 @@
 # Every artifact these resolve to is checked against gradle/verification-metadata.xml (#58).
-# After changing a version here, regenerate it from android/, review the diff (new entries
-# only for what changed), and commit both together:
+# After changing a version here, regenerate it from android/, review the diff, and commit
+# both together:
 #   ./gradlew --no-daemon --refresh-dependencies --write-verification-metadata sha256 \
 #     :core:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug \
 #     :app:dependencies :core:dependencies
+# Keep --refresh-dependencies: against a warm cache some BOM .pom/.module files are missed.
+# Old entries are not removed; delete a replaced version's entries by hand if you like.
+# aapt2 is one jar per platform and a Mac only records -osx: after an AGP bump, add the
+# -linux (CI) and -windows jars by hand, hashing each from Google Maven and checking it
+# against the published .sha1, as the current entries were.
 [versions]
 agp = "9.4.1"
 kotlin = "2.4.20"

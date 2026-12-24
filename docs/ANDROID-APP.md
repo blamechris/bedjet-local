@@ -106,8 +106,8 @@ higher version code: add `-PbedjetVersionCode=2` (then 3...). The default is 1.
 Every downloaded library is checked against `android/gradle/verification-metadata.xml`. The
 release-only steps could not be run when that file was made, because no key existed, so
 the first `bundleRelease` may stop with "Dependency verification failed" naming an artifact.
-If it does, do not turn verification off. Bring back the one-line error. The fix is a reviewed
-change to that file.
+The same can happen on an Android Studio sync. If it does, do not turn verification off.
+Bring back the one-line error. The fix is a reviewed change to that file.
 
 ## Part D. Internal testing
 Steps follow Google's [test setup](https://support.google.com/googleplay/android-developer/answer/9845334)
