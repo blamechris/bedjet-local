@@ -8,3 +8,6 @@ keystore.properties
 captures/
 .idea/
 *.iml
+*.p12
+*.pepk
+*.pem

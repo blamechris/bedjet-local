@@ -4,6 +4,7 @@ A private Android app, installed through Google Play internal testing, then a fi
 run against the real BedJet. The phone cannot sideload an APK, so Play is the way in.
 
 The app is in `android/` (`com.blamechris.bedjetlocal`, "BedJet Local", minSdk 31, version 0.1.0).
+The phone must run Android 12 or newer.
 No internet permission, no accounts, no analytics. It asks for "Nearby devices" (Bluetooth) only.
 See ADR-0008.
 
@@ -62,8 +63,10 @@ you cannot retrieve the app signing key itself.
    chmod 600 ~/.config/bedjet-local/upload-keystore.jks
    ```
 
-   Pick strong passwords. Use the same one for store and key (Google's page recommends that).
-2. Write `~/.config/bedjet-local/keystore.properties` with exactly these four keys:
+   Pick one strong password and use it for both the store and the key. Avoid backslashes and
+   leading or trailing spaces in it: the properties file would mangle them.
+2. Write `~/.config/bedjet-local/keystore.properties` with exactly these four keys. `storeFile`
+   is the full path: no `~`, no quotes.
 
    ```properties
    storeFile=/Users/<you>/.config/bedjet-local/upload-keystore.jks
@@ -75,22 +78,27 @@ you cannot retrieve the app signing key itself.
    ```bash
    chmod 600 ~/.config/bedjet-local/keystore.properties
    ```
-3. Back up the keystore and both passwords in your password manager now.
-4. ⚠️ Never put the keystore, the properties file or the passwords in the repo, a chat or a screenshot.
+3. Back up the keystore and the password in your password manager now.
+4. ⚠️ Never put the keystore, the properties file or the password in the repo, a chat or a screenshot.
+5. The key is readable by anything that runs as your user on this Mac, CI runner jobs
+   included. That is accepted here because it is only an upload key and Play can reset it.
 
 The build reads that file, or the path in `BEDJET_KEYSTORE_PROPERTIES`. If it is missing,
 `bundleRelease` stops with a message. It never produces an unsigned bundle. It also refuses a
 keystore or properties file that sits inside the repository.
 
 This signing path has not been run: no key existed when it was written. The first run is
-yours. If `bundleRelease` fails with the key in place, stop and bring the error back.
+yours. If `bundleRelease` fails with the key in place, stop and bring back the one-line error
+only: never the properties file, and never `--debug` output.
 
 ## Part C. Build the signed bundle
 ```bash
 export JAVA_HOME=$(/usr/libexec/java_home -v 21)
 export ANDROID_HOME=~/Library/Android/sdk
-cd android && /Users/blamechris/.local/share/github-runners/workload-lease/workload-lease.sh exclusive -- ./gradlew --no-daemon :core:test :app:testDebugUnitTest :app:bundleRelease
+cd android && ./gradlew --no-daemon :core:test :app:testDebugUnitTest :app:bundleRelease
 ```
+
+On a Mac that is busy with other builds, run it through that machine's usual build queue.
 
 Result: `android/app/build/outputs/bundle/release/app-release.aab`. Each later upload needs a
 higher version code: add `-PbedjetVersionCode=2` (then 3...). The default is 1.
@@ -128,20 +136,24 @@ Rules: `docs/SAFETY.md` ("Unknown writes are experiments"), `AGENTS.md` rule 2.
 - You know where its wall plug is. **Unplugging at the wall is the stop and it always works.**
   This unit has no working physical remote.
 - The vendor BedJet app is force-closed.
-- The Mac daemon is stopped or has handed the bed back (the "BedJet Hand Back" shortcut, or the
-  Hand back button on the daemon's page). The BedJet accepts ONE Bluetooth connection at a time.
+- The Mac daemon is stopped for the whole run (quit BedJetDaemon, or Ctrl-C `bedjet serve`).
+  Hand back is not enough: it lasts 5 minutes, then the daemon takes the bed again. The BedJet
+  accepts ONE Bluetooth connection at a time. If the app cannot connect mid-run, suspect the
+  daemon first.
+- Nobody is in the bed.
 - An agent session is on hand to write the RESEARCH-LOG entries. No agent sends anything. You
   press the buttons.
 
 ### Open these RESEARCH-LOG entries first
-Each needs a hypothesis. The reversal for all of them is OFF in the app, else unplug.
+Each needs a hypothesis and the question it answers that reading alone cannot. The reversal
+for all of them is OFF in the app, else unplug.
 
 | | Experiment | Expect |
 |---|---|---|
-| a | First Android BLE session. Does the phone see a stable address across a power cycle? Do status packets arrive as a 20-byte notification completed by a read, as on macOS? | Yes to both |
+| a | First Android BLE session and first writes from a phone. Does the phone see a stable address across a power cycle? Do status packets arrive as a 20-byte notification completed by a read, as on macOS? Do the commands already verified from the Mac (`01 02`, `03`, `07`, `01 03`, `01 01`) get the same confirmed result from this phone? | Yes to all |
 | b | `01 05` dry, never sent to this unit | Status mode shows dry |
 | c | `02 hh mm` timer, never sent to this unit | Countdown jumps to the requested time |
-| d | OFF pressed while the unit reports standby and the reading is stale. This is the one case that sends `01 01` to an already-off unit. | No change |
+| d | OFF pressed with no fresh reading (link just reopened, or the last reading older than 2 s). This is the case that sends `01 01` to a unit that may already be off. | No change |
 
 ### The run
 Stop at the first surprise. Press OFF. Unplug if OFF is not confirmed.
@@ -159,13 +171,17 @@ Stop at the first surprise. Press OFF. Unplug if OFF is not confirmed.
 5. **OFF.** Expect confirmed and the fan stops.
 6. **Heat** (verified from the Mac). It asks "Start heat?" first. The unit limits heat to a
    30 minute session by default. While it is heating, tap Target + once: the app asks again
-   before sending, because a target or a timer changes how hot or how long it heats. Then OFF.
-7. **Timer** (experiment c). Start Cool, set a timer of 1 h. The app first asks for the
+   before sending, because a target or a timer changes how hot or how long it heats. That
+   button says "Yes, send it", not "Start heat". Then OFF.
+7. **Timer** (experiment c). Start Cool. In the Timer section leave it at 1 h 0 min and tap
+   **Set timer**. The app offers at most the bed's own maximum for the mode. It first asks for the
    at-the-bed confirmation: "I am at the bed, send it". Expect confirmed and the countdown at
    the requested value. If it says NOT CONFIRMED, note exactly what the status card shows and
    stop. The app refuses a timer within one minute of the time already remaining, because it
    could not tell that the bed obeyed.
-8. **Dry** (experiment b). Same at-the-bed confirmation. Then OFF.
+8. **Dry** (experiment b). Same at-the-bed confirmation. In Dry the status card may say "The
+   bed reported something unexpected (1)". That is known (RL-015): write it down, it is not a
+   stop. Then OFF.
    The app stops asking for the at-the-bed confirmation for the timer, and for dry, only after
    this unit has confirmed that command once. Forgetting the unit resets both.
 9. **A preset** (for example "Cool down"). Then OFF.
@@ -198,7 +214,7 @@ Each observation goes into its RESEARCH-LOG entry. The PROTOCOL.md rows for `01 
 
 ## Known limits
 - The Bluetooth code has never run on a phone. The attended run is its first test.
-- OFF can wait up to about 5 s behind a command already on the air, and longer if the link
+- OFF can wait up to about 10 s behind a command already on the air, and longer if the link
   has to reopen. The wall plug is the stop that never waits.
 - Before a BedJet is chosen there is no OFF button, because nothing can be sent at all.
 - Open follow-ups are in issue #60.

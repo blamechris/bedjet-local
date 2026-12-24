@@ -22,3 +22,11 @@ captures/
 *.pcap
 *.pcapng
 *.btsnoop
+
+# Signing material never belongs here (docs/ANDROID-APP.md, Part B)
+*.jks
+*.keystore
+*.p12
+*.pepk
+*.pem
+keystore.properties

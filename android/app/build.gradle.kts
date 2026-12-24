@@ -20,6 +20,7 @@ val keystoreProperties: Properties? =
     } else {
         null
     }
+// The Gradle root is android/, one level under the repository root.
 val repositoryRoot: File = rootDir.parentFile.canonicalFile
 
 fun insideRepository(candidate: File): Boolean =
@@ -57,7 +58,10 @@ android {
             version = release(37)
         }
         // Each upload to Play needs a higher code: pass -PbedjetVersionCode=2, then 3, ...
-        versionCode = (providers.gradleProperty("bedjetVersionCode").orNull ?: "1").toInt()
+        versionCode = (providers.gradleProperty("bedjetVersionCode").orNull ?: "1").let { given ->
+            given.toIntOrNull()?.takeIf { it in 1..2_100_000_000 }
+                ?: throw GradleException("-PbedjetVersionCode must be a whole number from 1 to 2100000000, not '$given'.")
+        }
         versionName = "0.1.0"
     }
 
