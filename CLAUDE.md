@@ -128,6 +128,6 @@ handoff history.
 
 ## Session lifecycle
 
-Global conventions (`~/.claude/CLAUDE.md`) govern status blocks, session boundaries, seeds, and
+Global conventions (the fleet root `~/.fleet/AGENTS.md`) govern status blocks, session boundaries, seeds, and
 the follow-on protocol. Handoff seeds go to `$CLAUDE_HANDOFF_DIR/NEXT-bedjet-local.md` via
 `session-seed.py write` — never inside this working tree.
